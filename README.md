@@ -8,6 +8,19 @@ It combines Steam library data with SteamSpy metadata, HowLongToBeat estimates, 
 
 All primary library and recommendation data is stored locally.
 
+### TLDR
+This is a program made for me and friends to basically have your library right next to HowLongtoBeat times without needing to go on the website all the time and manually putting in all that info. This is a personal project so I'm not asking for any code pushes folks, if anyone was considering that for some reason.
+
+When you launch the program, it will try to fill out the data over time. You can check in real time when stuff is updated. It will take a while cause each api has different rates, but unless your library is stupidly huge like mine at over several thousand, it should not take that long.
+
+After that, any launch will mostly just refresh based on whatever you last played in the last two weeks since Steam has that data. Everything is private to your computer. I don't need to know other people's Steam accounts and I wouldn't even know what to do with that data anyways. 
+
+Oh and as a note, the recommendations tab is done using a machine learning algorithm. It is, by definition, AI, but don't freak out or anything, it's just trained on whatever info is in your database. It reads off playtime, what you rate each game, the general ratings of the games through Steamspy (which was a whole consideration due to not wanting to call Steam's api twice over), and a few other stuff, but it's not running in the background 24/7 or anything. Just consolidates what you have and just throws a recommendation to you. It's not a LLM, and I promise machine learning is used in a lot of video games you play too, like Nvidia pre-5.0 DLSS and No Man Sky. Trains off local data, see?
+
+I have checked the GoG and Epic games APIs, and they're not anywhere near as friendly for getting info as Steam is. Very developer focused, not dude who wants his library info. So probably not gonna intergrate them. There is a possible local cache way to investigate, but it's a bit iffy for viability. I think. Maybe more research needs to be done.
+
+If you have any questions/improvement ideas, feel free to put it in the discussion. It's my first project so any critiques help. Be nice, or destroy it. I have pretty thick skin. I think. 😓
+
 ## Features
 
 ### Library Management
@@ -82,7 +95,9 @@ The **For You** view recommends unplayed games already present in the user's Ste
 
 The **Similar to a Game** view provides content-based similarity search across the library.
 
-Recommendation generation is local and does not upload the user's preference profile to an external recommendation service.
+Recommendation generation is local and does not upload the user's preference profile to an external recommendation service. 
+
+As a note if I had mechanics data **Similar to a Game** would be better, but like, I ain't paying Mobygames for their API on this and Giantbomb's api is still dead, so for now, relatively generic genre/tag data it is.
 
 ## Maintenance
 
@@ -116,13 +131,15 @@ You will need:
 
 - your SteamID64
 - your personal Steam Web API key
-- appropriate Steam profile and library visibility for the information you want to retrieve
+- appropriate Steam profile and library visibility for the information you want to retrieve. You can set it back to private later.
 
 A standard Steam Web API key can be registered at:
 
 https://steamcommunity.com/dev/apikey
 
-SteamLibraryData does not require your Steam password, Steam Guard information, or a Steamworks publisher key.
+SteamLibraryData does not require your Steam password, Steam Guard information, or a Steamworks publisher key. The info is stored locally which you can delete any time in the maintance tab or your Windows Credentials. 
+
+I don't need it, and certainly wouldn't even know what to do with it.
 
 ### First Launch
 
@@ -166,6 +183,8 @@ SteamLibraryData has been successfully built as:
 The packaged application includes the required Qt components and Qt Multimedia support used for Steam trailer playback.
 
 The current release format is portable. A traditional Windows installer is not currently required.
+
+The Linux and Mac versions were created through github's actions. Testing is needed to see if they work.
 
 ## Technology
 
@@ -334,6 +353,10 @@ Major work included:
 - packaged application smoke testing
 
 [Read the Phase 6 progress notes](progress/06-UI-and-Distribution/README.MD)
+
+### Post-Launch
+
+[The Change logs are over here!](CHANGELOG.md)
 
 ## Current Status
 
