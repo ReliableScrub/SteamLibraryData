@@ -140,7 +140,7 @@ class Game:
         return self.hltb_similarity < threshold
 
     def achievement_percent(self):
-        if not self.achievement_total:
+        if not self.achievement_total or self.achievements_unlocked is None:
             return None
 
         return (self.achievements_unlocked / self.achievement_total) * 100

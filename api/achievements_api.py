@@ -313,12 +313,10 @@ def _is_profile_not_public_error(error_message):
     return "profile is not public" in (error_message or "").casefold()
 
 
-def game_has_achievements(steam_api_key, app_id):
+def get_achievement_total(steam_api_key, app_id):
     """
-    Ask Steam for the game's achievement schema.
-
-    This is intentionally a fallback check. Normal achievement updates use
-    GetPlayerAchievements first so ordinary games still cost only one request.
+    Ask Steam for the game's public achievement schema and return the
+    number of published achievements.
     """
     response = _request(
         ACHIEVEMENT_SCHEMA_URL,
@@ -367,7 +365,7 @@ def game_has_achievements(steam_api_key, app_id):
     game_stats = game.get("availableGameStats")
 
     if game_stats is None:
-        return False
+        return 0
 
     if not isinstance(game_stats, dict):
         raise SteamResponseError("Steam returned an unexpected achievement schema.")
@@ -375,12 +373,16 @@ def game_has_achievements(steam_api_key, app_id):
     achievements = game_stats.get("achievements")
 
     if achievements is None:
-        return False
+        return 0
 
     if not isinstance(achievements, list):
         raise SteamResponseError("Steam returned an unexpected achievement schema.")
 
-    return len(achievements) > 0
+    return len(achievements)
+
+
+def game_has_achievements(steam_api_key, app_id):
+    return get_achievement_total(steam_api_key, app_id) > 0
 
 
 def _fallback_confirms_no_achievements(steam_api_key, app_id):
@@ -393,7 +395,7 @@ def _fallback_confirms_no_achievements(steam_api_key, app_id):
     zero-achievement result.
     """
     try:
-        return not game_has_achievements(steam_api_key, app_id)
+        return get_achievement_total(steam_api_key, app_id) == 0
     except SteamApiError:
         return False
 
@@ -441,6 +443,17 @@ def get_achievement_progress(
 
         return 0, 0
 
+    if _is_profile_not_public_error(error_message):
+        total = get_achievement_total(
+            steam_api_key,
+            app_id,
+        )
+
+        if total == 0:
+            return 0, 0
+
+        return total, None
+
     if response.status_code == 401:
         raise SteamApiKeyRejected(
             "Steam rejected the Web API request. Check the API key in Maintenance."
@@ -461,17 +474,6 @@ def get_achievement_progress(
         detail = error_message or response.text.strip() or "No response details"
 
         print(f"Steam achievement 403 for AppID {app_id}: {detail[:1000]}")
-
-        if _is_profile_not_public_error(error_message):
-            raise SteamApiError(
-                "Steam could not provide achievement data because it reported "
-                "'Profile is not public.' Before updating achievements, set both "
-                "My Profile and Game details to Public under Profile > Edit Profile "
-                "> Privacy Settings. After the update finishes, you can restore "
-                "your preferred privacy settings. If those settings are already "
-                "Public, Steam may still be propagating the change. If only this "
-                "game fails, check whether the game itself is marked Private in Steam."
-            )
 
         raise SteamApiError(
             f"Steam returned HTTP 403 while loading achievements: {detail[:300]}"
