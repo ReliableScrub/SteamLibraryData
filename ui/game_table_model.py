@@ -6,6 +6,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 from api.hltb_api import is_friends_pass_title, is_non_main_hltb_title
+from ui.theme import DARK_COLORS, LIGHT_COLORS
 
 
 class GameTableModel(QAbstractTableModel):
@@ -44,6 +45,7 @@ class GameTableModel(QAbstractTableModel):
 
         if self.steam_type_resolver is not None:
             display_type = self.steam_type_resolver(game)
+
             non_hltb_types = {
                 "Software",
                 "Unknown (Software)",
@@ -86,21 +88,41 @@ class GameTableModel(QAbstractTableModel):
         unit = "hours" if long_unit else "h"
         return f"{hltb_time:.1f} {unit}"
 
+    @staticmethod
+    def _achievement_complete_background():
+        palette = QApplication.palette()
+        window_color = palette.color(QPalette.ColorRole.Window)
+
+        colors = (
+            LIGHT_COLORS
+            if window_color.lightness() >= 128
+            else DARK_COLORS
+        )
+
+        return QBrush(QColor(colors["positive_bg"]))
+
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
 
+        game = self.games[index.row()]
         column = index.column()
 
-        if role == Qt.ItemDataRole.BackgroundRole and column == self.sort_column:
-            color = QColor(QApplication.palette().color(QPalette.ColorRole.Highlight))
-            color.setAlpha(30)
-            return QBrush(color)
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if game.has_all_tracked_achievements():
+                return self._achievement_complete_background()
+
+            if column == self.sort_column:
+                color = QColor(
+                    QApplication.palette().color(
+                        QPalette.ColorRole.Highlight
+                    )
+                )
+                color.setAlpha(30)
+                return QBrush(color)
 
         if role != Qt.ItemDataRole.DisplayRole:
             return None
-
-        game = self.games[index.row()]
 
         if column == 0:
             return game.name
@@ -139,13 +161,19 @@ class GameTableModel(QAbstractTableModel):
             return self.hltb_display_text(game)
 
         if column == 6:
-            if game.achievement_total is None or game.achievements_unlocked is None:
+            if (
+                game.achievement_total is None
+                or game.achievements_unlocked is None
+            ):
                 return "Unknown"
 
             if game.achievement_total == 0:
                 return "None"
 
-            return f"{game.achievements_unlocked}/{game.achievement_total}"
+            return (
+                f"{game.achievements_unlocked}/"
+                f"{game.achievement_total}"
+            )
 
         if column == 7:
             display_type = None
@@ -153,7 +181,10 @@ class GameTableModel(QAbstractTableModel):
             if self.steam_type_resolver is not None:
                 display_type = self.steam_type_resolver(game)
 
-            if display_type in {"Test / Beta", "Unknown (Test / Beta)"}:
+            if display_type in {
+                "Test / Beta",
+                "Unknown (Test / Beta)",
+            }:
                 return display_type
 
             if game.classification_updated_at is None:
@@ -171,11 +202,19 @@ class GameTableModel(QAbstractTableModel):
                 "unknown": "Unknown",
             }
 
-            return steam_type_names.get(game.steam_type, "Unknown")
+            return steam_type_names.get(
+                game.steam_type,
+                "Unknown",
+            )
 
         return None
 
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+    def headerData(
+        self,
+        section,
+        orientation,
+        role=Qt.ItemDataRole.DisplayRole,
+    ):
         if orientation == Qt.Orientation.Horizontal:
             if role == Qt.ItemDataRole.DisplayRole:
                 if section == 5:
@@ -186,12 +225,16 @@ class GameTableModel(QAbstractTableModel):
             if section == self.sort_column:
                 if role == Qt.ItemDataRole.ForegroundRole:
                     return QBrush(
-                        QApplication.palette().color(QPalette.ColorRole.Highlight)
+                        QApplication.palette().color(
+                            QPalette.ColorRole.Highlight
+                        )
                     )
 
                 if role == Qt.ItemDataRole.BackgroundRole:
                     color = QColor(
-                        QApplication.palette().color(QPalette.ColorRole.Highlight)
+                        QApplication.palette().color(
+                            QPalette.ColorRole.Highlight
+                        )
                     )
                     color.setAlpha(55)
                     return QBrush(color)
@@ -200,7 +243,9 @@ class GameTableModel(QAbstractTableModel):
                     font = QFont(QApplication.font())
 
                     if self.header_font_point_size is not None:
-                        font.setPointSize(self.header_font_point_size)
+                        font.setPointSize(
+                            self.header_font_point_size
+                        )
 
                     font.setBold(True)
                     return font
@@ -231,7 +276,9 @@ class GameTableModel(QAbstractTableModel):
         self.sort_column = column
 
         changed_sections = [
-            section for section in (previous, column) if isinstance(section, int)
+            section
+            for section in (previous, column)
+            if isinstance(section, int)
         ]
 
         for section in changed_sections:
@@ -244,7 +291,10 @@ class GameTableModel(QAbstractTableModel):
         if self.games:
             self.dataChanged.emit(
                 self.index(0, 0),
-                self.index(len(self.games) - 1, self.columnCount() - 1),
+                self.index(
+                    len(self.games) - 1,
+                    self.columnCount() - 1,
+                ),
                 [Qt.ItemDataRole.BackgroundRole],
             )
 
@@ -285,6 +335,7 @@ class GameTableModel(QAbstractTableModel):
             return
 
         self.header_font_point_size = point_size
+
         self.headerDataChanged.emit(
             Qt.Orientation.Horizontal,
             0,

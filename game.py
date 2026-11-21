@@ -89,6 +89,12 @@ class Game:
 
     manual_status: str | None = None
 
+    installed: bool | None = None
+    installed_size_bytes: int | None = None
+    install_path: str | None = None
+    install_drive: str | None = None
+    steam_library_path: str | None = None
+
     def is_test_build(self):
         normalized_name = normalize_test_build_title(self.name)
 
@@ -98,7 +104,10 @@ class Game:
         # Some legacy/test Steam entries are only identifiable by a trailing
         # "Beta" in the title. Restrict this heuristic to unknown Steam types
         # so normal released games are not reclassified by name alone.
-        return bool(self.steam_type == "unknown" and normalized_name.endswith(" beta"))
+        return bool(
+            self.steam_type == "unknown"
+            and normalized_name.endswith(" beta")
+        )
 
     def hltb_time(self, metric):
         if metric == "Main Story":
@@ -139,15 +148,27 @@ class Game:
 
         return self.hltb_similarity < threshold
 
+    def has_all_tracked_achievements(self):
+        return (
+            self.achievement_total is not None
+            and self.achievement_total > 0
+            and self.achievements_unlocked is not None
+            and self.achievements_unlocked >= self.achievement_total
+        )
+
     def achievement_percent(self):
-        if not self.achievement_total or self.achievements_unlocked is None:
+        if not self.achievement_total:
             return None
 
-        return (self.achievements_unlocked / self.achievement_total) * 100
+        if self.achievements_unlocked is None:
+            return None
+
+        return (
+            self.achievements_unlocked
+            / self.achievement_total
+        ) * 100
 
     def effective_status(self):
-        achievement_total = self.achievement_total or 0
-        achievements_unlocked = self.achievements_unlocked or 0
         recent_minutes = self.playtime_2weeks_minutes or 0
         playtime_minutes = self.playtime_minutes or 0
 
@@ -160,7 +181,7 @@ class Game:
         if self.manual_status == "On Hold":
             return "On Hold"
 
-        if achievement_total > 0 and achievements_unlocked >= achievement_total:
+        if self.has_all_tracked_achievements():
             return "Completed"
 
         if recent_minutes > 0:
