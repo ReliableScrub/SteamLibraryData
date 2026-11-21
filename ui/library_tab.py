@@ -312,7 +312,6 @@ class LibraryTableView(QTableView):
 
 class LibraryTab(QWidget):
     data_changed = Signal()
-    database_busy_changed = Signal(bool)
 
     def __init__(self, games, parent=None):
         super().__init__(parent)
@@ -330,7 +329,6 @@ class LibraryTab(QWidget):
         self._global_update_busy = False
         self._manual_hltb_busy = False
         self._manual_hltb_worker = None
-        self._database_busy_state = False
         self.description_requests_in_flight = set()
         self._adjusting_columns = False
         self._preferred_column_widths = list(DEFAULT_LIBRARY_COLUMN_WIDTHS)
@@ -378,6 +376,20 @@ class LibraryTab(QWidget):
                 "Video",
                 "Hardware",
             ]
+        )
+
+        self.install_filter = QComboBox()
+        self.install_filter.addItems(
+            ["Any Install State", "Installed", "Not Installed"]
+        )
+        self.install_filter.setToolTip(
+            "Filter using this computer's current Steam installations."
+        )
+
+        self.hide_completed_button = QPushButton("Hide Completed")
+        self.hide_completed_button.setCheckable(True)
+        self.hide_completed_button.setToolTip(
+            "Hide completed games unless Status is explicitly set to Completed."
         )
 
         self.hltb_metric_filter = QComboBox()
@@ -452,7 +464,7 @@ class LibraryTab(QWidget):
 
         self.clear_filters_button = QPushButton("Clear Filters")
         self.clear_filters_button.setToolTip(
-            "Clear search, standard filters, Genre / Tags, and Advanced Filters."
+            "Clear search, standard filters, Genres / Tags, and More Filters."
         )
         self.clear_filters_button.setEnabled(False)
 
@@ -476,12 +488,12 @@ class LibraryTab(QWidget):
         no_results_layout.addWidget(self.no_results_clear_button)
         self.no_results_frame.setVisible(False)
 
-        self.advanced_toggle_button = QPushButton("Advanced Filters ▸")
+        self.advanced_toggle_button = QPushButton("More Filters ▸")
         self.advanced_toggle_button.setCheckable(True)
 
-        self.advanced_clear_button = QPushButton("Clear Advanced")
+        self.advanced_clear_button = QPushButton("Clear More Filters")
         self.advanced_clear_button.setToolTip(
-            "Clear only the filters inside Advanced Filters."
+            "Clear only the filters inside More Filters."
         )
 
         self.achievement_filter = QComboBox()
@@ -504,7 +516,7 @@ class LibraryTab(QWidget):
 
         self.achievement_remaining_label = QLabel("Remaining:")
         self.achievement_remaining_filter = QSpinBox()
-        self.achievement_remaining_filter.setRange(0, 9999)
+        self.achievement_remaining_filter.setRange(1, 9999)
         self.achievement_remaining_filter.setValue(5)
 
         self.playtime_hltb_filter = QComboBox()
@@ -654,12 +666,17 @@ class LibraryTab(QWidget):
         self.empty_details_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.launch_game_button = QPushButton("Launch Game")
+        self.open_install_folder_button = QPushButton("Open Install Folder")
         self.steam_page_button = QPushButton("Steam Page")
         self.hltb_page_button = QPushButton("HLTB Page")
         self.set_hltb_match_button = QPushButton("Set HLTB Match...")
 
         self.launch_game_button.setEnabled(False)
         self.launch_game_button.setToolTip("Launch the selected game through Steam.")
+        self.open_install_folder_button.setEnabled(False)
+        self.open_install_folder_button.setToolTip(
+            "Open the selected game's local Steam installation folder."
+        )
         self.steam_page_button.setEnabled(False)
         self.hltb_page_button.setEnabled(False)
         self.set_hltb_match_button.setEnabled(False)
@@ -706,27 +723,50 @@ class LibraryTab(QWidget):
         primary_filter_row.addWidget(self.status_filter)
         primary_filter_row.addWidget(QLabel("Type:"))
         primary_filter_row.addWidget(self.type_filter)
-        primary_filter_row.addWidget(QLabel("HLTB Metric:"))
-        primary_filter_row.addWidget(self.hltb_metric_filter)
-        primary_filter_row.addWidget(QLabel("HLTB Hours:"))
-        primary_filter_row.addWidget(self.hltb_min_filter)
-        primary_filter_row.addWidget(QLabel("to"))
-        primary_filter_row.addWidget(self.hltb_max_filter)
+        primary_filter_row.addWidget(QLabel("Install:"))
+        primary_filter_row.addWidget(self.install_filter)
+        primary_filter_row.addWidget(QLabel("Rating:"))
+        primary_filter_row.addWidget(self.rating_filter)
         primary_filter_row.addStretch()
 
-        secondary_filter_row = QHBoxLayout()
-        secondary_filter_row.addWidget(self.genre_tag_filter, 1)
-        secondary_filter_row.addWidget(self.clear_genre_tag_button)
-        secondary_filter_row.addSpacing(8)
-        secondary_filter_row.addWidget(QLabel("Rating:"))
-        secondary_filter_row.addWidget(self.rating_filter)
-        secondary_filter_row.addStretch()
+        hltb_filter_row = QHBoxLayout()
+        hltb_filter_row.addWidget(QLabel("HLTB Metric:"))
+        hltb_filter_row.addWidget(self.hltb_metric_filter)
+        hltb_filter_row.addWidget(QLabel("HLTB Hours:"))
+        hltb_filter_row.addWidget(self.hltb_min_filter)
+        hltb_filter_row.addWidget(QLabel("to"))
+        hltb_filter_row.addWidget(self.hltb_max_filter)
+        hltb_filter_row.addStretch()
+
+        filter_frame = QFrame()
+        filter_frame.setProperty("card", True)
+        filter_layout = QVBoxLayout(filter_frame)
+        filter_layout.setContentsMargins(10, 9, 10, 9)
+        filter_layout.setSpacing(7)
+
+        genre_layout = self.genre_tag_filter.layout()
+        genre_layout.removeWidget(self.genre_tag_filter.filter_button)
+
+        expander_header_row = QHBoxLayout()
+        expander_header_row.setSpacing(6)
+        expander_header_row.addWidget(self.genre_tag_filter.filter_button)
+        expander_header_row.addWidget(self.clear_genre_tag_button)
+        expander_header_row.addSpacing(8)
+        expander_header_row.addWidget(self.advanced_toggle_button)
+        expander_header_row.addWidget(self.advanced_clear_button)
+        expander_header_row.addStretch()
+
+        filter_layout.addLayout(primary_filter_row)
+        filter_layout.addLayout(hltb_filter_row)
+        filter_layout.addLayout(expander_header_row)
+        filter_layout.addWidget(self.genre_tag_filter)
 
         summary_frame = QFrame()
         summary_frame.setProperty("summaryStrip", True)
         summary_layout = QHBoxLayout(summary_frame)
         summary_layout.setContentsMargins(12, 7, 12, 7)
         summary_layout.addWidget(self.summary_label, 1)
+        summary_layout.addWidget(self.hide_completed_button)
         summary_layout.addWidget(self.clear_filters_button)
 
         self.details_panel = QScrollArea()
@@ -790,6 +830,7 @@ class LibraryTab(QWidget):
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_game_button)
+        action_row.addWidget(self.open_install_folder_button)
         action_row.addWidget(self.steam_page_button)
         action_row.addWidget(self.hltb_page_button)
         action_row.addWidget(self.set_hltb_match_button)
@@ -818,6 +859,7 @@ class LibraryTab(QWidget):
             self.selected_refresh_status,
             self.trailer_player,
             self.launch_game_button,
+            self.open_install_folder_button,
             self.steam_page_button,
             self.hltb_page_button,
             self.set_hltb_match_button,
@@ -835,11 +877,6 @@ class LibraryTab(QWidget):
         self.splitter.setCollapsible(0, False)
         self.splitter.setCollapsible(1, False)
         self.splitter.setSizes([650, 450])
-
-        advanced_header_row = QHBoxLayout()
-        advanced_header_row.addWidget(self.advanced_toggle_button)
-        advanced_header_row.addWidget(self.advanced_clear_button)
-        advanced_header_row.addStretch()
 
         self.advanced_panel = QFrame()
         advanced_layout = QVBoxLayout(self.advanced_panel)
@@ -875,15 +912,13 @@ class LibraryTab(QWidget):
         advanced_layout.addLayout(other_row)
 
         self.advanced_panel.setVisible(False)
+        filter_layout.addWidget(self.advanced_panel)
         self._update_advanced_filter_controls()
 
         layout.addLayout(search_row)
-        layout.addLayout(primary_filter_row)
-        layout.addLayout(secondary_filter_row)
-        layout.addWidget(summary_frame)
+        layout.addWidget(filter_frame)
         layout.addWidget(self.filter_chip_widget)
-        layout.addLayout(advanced_header_row)
-        layout.addWidget(self.advanced_panel)
+        layout.addWidget(summary_frame)
         layout.addWidget(self.no_results_frame)
         layout.addWidget(self.splitter, 1)
 
@@ -895,6 +930,8 @@ class LibraryTab(QWidget):
 
         self.status_filter.currentTextChanged.connect(self._library_filter_changed)
         self.type_filter.currentTextChanged.connect(self._library_filter_changed)
+        self.install_filter.currentTextChanged.connect(self._library_filter_changed)
+        self.hide_completed_button.toggled.connect(self._hide_completed_toggled)
         self.hltb_metric_filter.currentTextChanged.connect(self._hltb_metric_changed)
         self.genre_tag_filter.filters_changed.connect(self._genre_tag_filters_changed)
         self.clear_genre_tag_button.clicked.connect(self.genre_tag_filter.clear_filters)
@@ -912,6 +949,9 @@ class LibraryTab(QWidget):
         self.rating_combo.currentIndexChanged.connect(self.change_game_rating)
 
         self.launch_game_button.clicked.connect(self.launch_selected_game)
+        self.open_install_folder_button.clicked.connect(
+            self.open_selected_install_folder
+        )
         self.steam_page_button.clicked.connect(self.open_selected_steam_page)
         self.hltb_page_button.clicked.connect(self.open_selected_hltb_page)
         self.set_hltb_match_button.clicked.connect(self.set_selected_hltb_match)
@@ -1482,6 +1522,7 @@ class LibraryTab(QWidget):
         combo_settings = [
             (self.status_filter, settings.get("status")),
             (self.type_filter, settings.get("type")),
+            (self.install_filter, settings.get("install_state")),
             (self.hltb_metric_filter, settings.get("hltb_metric")),
         ]
 
@@ -1498,6 +1539,13 @@ class LibraryTab(QWidget):
 
         if isinstance(search_text, str):
             self.search_box.setText(search_text)
+
+        self.hide_completed_button.setChecked(
+            settings.get("hide_completed") is True
+        )
+        self.hide_completed_button.setProperty(
+            "filterChip", self.hide_completed_button.isChecked()
+        )
 
         rating = settings.get("rating")
 
@@ -1570,7 +1618,7 @@ class LibraryTab(QWidget):
             self.advanced_toggle_button.setChecked(expanded)
             self.advanced_panel.setVisible(expanded)
             self.advanced_toggle_button.setText(
-                "Advanced Filters ▾" if expanded else "Advanced Filters ▸"
+                "More Filters ▾" if expanded else "More Filters ▸"
             )
 
         self._update_advanced_filter_controls()
@@ -1615,6 +1663,8 @@ class LibraryTab(QWidget):
                 "search": self.search_box.text(),
                 "status": self.status_filter.currentText(),
                 "type": self.type_filter.currentText(),
+                "install_state": self.install_filter.currentText(),
+                "hide_completed": self.hide_completed_button.isChecked(),
                 "rating": self.rating_filter.currentText(),
                 "hltb_metric": self.hltb_metric_filter.currentText(),
                 "hltb_min": self.hltb_min_filter.value(),
@@ -1912,6 +1962,13 @@ class LibraryTab(QWidget):
         self.apply_filters()
         self._save_library_view()
 
+    def _hide_completed_toggled(self, checked):
+        self.hide_completed_button.setProperty("filterChip", bool(checked))
+        style = self.hide_completed_button.style()
+        style.unpolish(self.hide_completed_button)
+        style.polish(self.hide_completed_button)
+        self._library_filter_changed()
+
     def _genre_tag_filters_changed(self):
         self.clear_genre_tag_button.setEnabled(
             self.genre_tag_filter.has_active_filters()
@@ -1930,6 +1987,8 @@ class LibraryTab(QWidget):
             self.search_box,
             self.status_filter,
             self.type_filter,
+            self.install_filter,
+            self.hide_completed_button,
             self.rating_filter,
             self.hltb_metric_filter,
             self.hltb_min_filter,
@@ -1951,6 +2010,8 @@ class LibraryTab(QWidget):
             self.search_box.clear()
             self.status_filter.setCurrentText("All")
             self.type_filter.setCurrentText("All Types")
+            self.install_filter.setCurrentText("Any Install State")
+            self.hide_completed_button.setChecked(False)
             self.rating_filter.setCurrentText("All Ratings")
             self.hltb_metric_filter.setCurrentText("Main Story")
             self.hltb_min_filter.setValue(0)
@@ -2008,6 +2069,26 @@ class LibraryTab(QWidget):
                 (
                     f"Type: {steam_type}",
                     lambda checked=False: self.type_filter.setCurrentText("All Types"),
+                )
+            )
+
+        install_state = self.install_filter.currentText()
+
+        if install_state != "Any Install State":
+            specs.append(
+                (
+                    f"Install: {install_state}",
+                    lambda checked=False: self.install_filter.setCurrentText(
+                        "Any Install State"
+                    ),
+                )
+            )
+
+        if self.hide_completed_button.isChecked():
+            specs.append(
+                (
+                    "Hide Completed",
+                    lambda checked=False: self.hide_completed_button.setChecked(False),
                 )
             )
 
@@ -2178,15 +2259,19 @@ class LibraryTab(QWidget):
         completed = sum(
             1 for game in self.games if game.effective_status() == "Completed"
         )
+        installed = sum(1 for game in self.games if game.installed is True)
+        install_state_known = any(game.installed is not None for game in self.games)
         shown = len(self.filtered_games)
 
-        summary = (
-            f"{total:,} total  •  {backlog:,} backlog  •  "
-            f"{completed:,} completed  •  {shown:,} shown"
-        )
+        if shown != total:
+            summary = f"Showing {shown:,} of {total:,} games"
+        else:
+            summary = f"{total:,} games"
 
-        if specs:
-            summary += f"  •  {len(specs)} filters active"
+        summary += f"  •  {backlog:,} backlog  •  {completed:,} completed"
+
+        if install_state_known:
+            summary += f"  •  {installed:,} installed"
 
         selected_count = len(self._selected_games())
 
@@ -2217,7 +2302,7 @@ class LibraryTab(QWidget):
     def _advanced_expanded_changed(self, expanded):
         self.advanced_panel.setVisible(expanded)
         self.advanced_toggle_button.setText(
-            "Advanced Filters ▾" if expanded else "Advanced Filters ▸"
+            "More Filters ▾" if expanded else "More Filters ▸"
         )
         self._save_library_view()
 
@@ -2231,17 +2316,17 @@ class LibraryTab(QWidget):
         uses_percent = achievement_mode == "At least % unlocked"
         uses_remaining = achievement_mode == "Remaining at most"
 
-        self.achievement_percent_label.setEnabled(uses_percent)
-        self.achievement_percent_filter.setEnabled(uses_percent)
-        self.achievement_remaining_label.setEnabled(uses_remaining)
-        self.achievement_remaining_filter.setEnabled(uses_remaining)
+        self.achievement_percent_label.setVisible(uses_percent)
+        self.achievement_percent_filter.setVisible(uses_percent)
+        self.achievement_remaining_label.setVisible(uses_remaining)
+        self.achievement_remaining_filter.setVisible(uses_remaining)
 
         custom_hltb = (
             self.playtime_hltb_filter.currentText() == "Custom % of Completionist"
         )
 
-        self.playtime_hltb_percent_label.setEnabled(custom_hltb)
-        self.playtime_hltb_percent_filter.setEnabled(custom_hltb)
+        self.playtime_hltb_percent_label.setVisible(custom_hltb)
+        self.playtime_hltb_percent_filter.setVisible(custom_hltb)
 
         advanced_active = any(
             combo.currentText() != "Any"
@@ -2316,10 +2401,10 @@ class LibraryTab(QWidget):
             return percent >= self.achievement_percent_filter.value()
 
         if mode == "Remaining at most":
-            if total <= 0:
+            if total <= 0 or unlocked >= total:
                 return False
 
-            remaining = max(total - unlocked, 0)
+            remaining = total - unlocked
             return remaining <= self.achievement_remaining_filter.value()
 
         return True
@@ -2469,6 +2554,24 @@ class LibraryTab(QWidget):
                 game
                 for game in filtered_games
                 if game.effective_status() == selected_status
+            ]
+
+        if self.hide_completed_button.isChecked() and selected_status != "Completed":
+            filtered_games = [
+                game
+                for game in filtered_games
+                if game.effective_status() != "Completed"
+            ]
+
+        selected_install_state = self.install_filter.currentText()
+
+        if selected_install_state == "Installed":
+            filtered_games = [
+                game for game in filtered_games if game.installed is True
+            ]
+        elif selected_install_state == "Not Installed":
+            filtered_games = [
+                game for game in filtered_games if game.installed is False
             ]
 
         # 2. STEAM TYPE FILTER
@@ -2712,6 +2815,31 @@ class LibraryTab(QWidget):
     def _short_description_failed(self, app_id, _error_message):
         self.description_requests_in_flight.discard(app_id)
 
+    @staticmethod
+    def _format_local_install(game):
+        if game.installed is None:
+            return "Unknown"
+
+        if not game.installed:
+            return "Not installed"
+
+        parts = ["Installed"]
+        size_bytes = game.installed_size_bytes
+
+        if size_bytes is not None and size_bytes > 0:
+            gib = size_bytes / (1024 ** 3)
+
+            if gib >= 1:
+                parts.append(f"{gib:.1f} GB")
+            else:
+                mib = size_bytes / (1024 ** 2)
+                parts.append(f"{mib:.0f} MB")
+
+        if game.install_drive:
+            parts.append(game.install_drive)
+
+        return " — ".join(parts)
+
     def _update_game_details_text(self, game):
         playtime_hours = game.playtime_minutes / 60
         hltb_metric = self.hltb_metric_filter.currentText()
@@ -2755,6 +2883,7 @@ class LibraryTab(QWidget):
             recent_activity_text = f"{recent_minutes} minutes"
 
         steam_type_text = self._display_steam_type(game)
+        install_text = self._format_local_install(game)
         reception_text = self._public_reception_text(game)
         description_text = self._description_text(game)
 
@@ -2770,6 +2899,7 @@ class LibraryTab(QWidget):
             f"Last played: {last_played_text}\n"
             f"Last 2 weeks: {recent_activity_text}\n\n"
             f"Steam Playtime: {playtime_hours:.1f} hours\n"
+            f"Local Install: {install_text}\n"
             f"Steam Type: {steam_type_text}\n"
             f"Public Reception: {reception_text}\n"
             f"HLTB ({hltb_metric}): {hltb_text}\n"
@@ -2846,6 +2976,9 @@ class LibraryTab(QWidget):
         self._request_short_description(game)
 
         self.launch_game_button.setEnabled(True)
+        self.open_install_folder_button.setEnabled(
+            game.installed is True and bool(game.install_path)
+        )
         self.steam_page_button.setEnabled(True)
         self.hltb_page_button.setEnabled(bool(getattr(game, "hltb_web_link", None)))
         self.set_hltb_match_button.setEnabled(True)
@@ -3204,16 +3337,6 @@ class LibraryTab(QWidget):
     def _selected_refresh_busy_changed(self, busy):
         self._selected_refresh_busy = busy
         self._update_selected_refresh_enabled()
-        self._update_database_busy_state()
-
-    def _update_database_busy_state(self):
-        busy = self._selected_refresh_busy or self._manual_hltb_busy
-
-        if busy == self._database_busy_state:
-            return
-
-        self._database_busy_state = busy
-        self.database_busy_changed.emit(busy)
 
     def _global_update_busy_changed(self, busy):
         self._global_update_busy = busy
@@ -3364,6 +3487,7 @@ class LibraryTab(QWidget):
         self.rating_combo.blockSignals(False)
 
         self.launch_game_button.setEnabled(False)
+        self.open_install_folder_button.setEnabled(False)
         self.steam_page_button.setEnabled(False)
         self.hltb_page_button.setEnabled(False)
         self.set_hltb_match_button.setEnabled(False)
@@ -3378,6 +3502,14 @@ class LibraryTab(QWidget):
             return
 
         self._launch_game_in_steam(self.selected_game)
+
+    def open_selected_install_folder(self):
+        if self.selected_game is None or not self.selected_game.install_path:
+            return
+
+        QDesktopServices.openUrl(
+            QUrl.fromLocalFile(self.selected_game.install_path)
+        )
 
     def open_selected_steam_page(self):
         if self.selected_game is None:
@@ -3447,7 +3579,6 @@ class LibraryTab(QWidget):
 
         self._manual_hltb_busy = True
         self._update_selected_refresh_enabled()
-        self._update_database_busy_state()
 
         if self.selected_game is not None and self.selected_game.app_id == game.app_id:
             self._set_selected_refresh_status(
@@ -3509,7 +3640,6 @@ class LibraryTab(QWidget):
                 and self.selected_game.app_id == game.app_id
             ):
                 self._set_selected_refresh_status("Manual HLTB match cancelled.")
-            self._finish_manual_hltb_operation()
             return
 
         try:
@@ -3520,7 +3650,6 @@ class LibraryTab(QWidget):
                 "Could Not Save HLTB Match",
                 f"The HLTB match could not be saved:\n\n{error}",
             )
-            self._finish_manual_hltb_operation()
             return
 
         self.refresh_data()
@@ -3533,7 +3662,6 @@ class LibraryTab(QWidget):
             )
 
         self.data_changed.emit()
-        self._finish_manual_hltb_operation()
 
     def _manual_hltb_lookup_failed(self, game, error_message):
         if self.selected_game is not None and self.selected_game.app_id == game.app_id:
@@ -3547,18 +3675,11 @@ class LibraryTab(QWidget):
             "Could Not Load HLTB Match",
             f"Could not load that HowLongToBeat entry:\n\n{error_message}",
         )
-        self._finish_manual_hltb_operation()
-
-    def _finish_manual_hltb_operation(self):
-        if not self._manual_hltb_busy:
-            return
-
-        self._manual_hltb_busy = False
-        self._update_selected_refresh_enabled()
-        self._update_database_busy_state()
 
     def _manual_hltb_lookup_finished(self):
         self._manual_hltb_worker = None
+        self._manual_hltb_busy = False
+        self._update_selected_refresh_enabled()
 
     def update_media_sizes(self):
         if not hasattr(self, "details_content"):
@@ -3621,6 +3742,7 @@ class LibraryTab(QWidget):
             self.refresh_metadata_button,
             self.refresh_achievements_button,
             self.launch_game_button,
+            self.open_install_folder_button,
             self.steam_page_button,
         ):
             font = control.font()
@@ -3638,26 +3760,26 @@ class LibraryTab(QWidget):
         super().hideEvent(event)
 
     def sort_by_column(self, column):
-        if column == 0:
-            if (
-                self.header_sort_column == column
-                and self.header_sort_order == Qt.SortOrder.AscendingOrder
-            ):
-                self.header_sort_order = Qt.SortOrder.DescendingOrder
-            else:
-                self.header_sort_column = column
-                self.header_sort_order = Qt.SortOrder.AscendingOrder
+        descending_first_columns = {2, 3, 4, 5, 6}
+        default_order = (
+            Qt.SortOrder.DescendingOrder
+            if column in descending_first_columns
+            else Qt.SortOrder.AscendingOrder
+        )
+        reverse_order = (
+            Qt.SortOrder.AscendingOrder
+            if default_order == Qt.SortOrder.DescendingOrder
+            else Qt.SortOrder.DescendingOrder
+        )
 
-        elif self.header_sort_column == column:
-            if self.header_sort_order == Qt.SortOrder.AscendingOrder:
-                self.header_sort_order = Qt.SortOrder.DescendingOrder
-            else:
-                self.header_sort_column = None
-                self.header_sort_order = Qt.SortOrder.AscendingOrder
-
-        else:
+        if self.header_sort_column != column:
             self.header_sort_column = column
-            self.header_sort_order = Qt.SortOrder.AscendingOrder
+            self.header_sort_order = default_order
+        elif self.header_sort_order == default_order:
+            self.header_sort_order = reverse_order
+        else:
+            self.header_sort_column = None
+            self.header_sort_order = default_order
 
         header = self.table.horizontalHeader()
 

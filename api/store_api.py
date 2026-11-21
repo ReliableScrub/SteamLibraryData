@@ -1,17 +1,9 @@
-import html
-import re
-
 import requests
 
 STORE_DETAILS_URL = "https://store.steampowered.com/api/appdetails"
 
-_STORE_DATA_CACHE = {}
 
-
-def _get_store_data(app_id):
-    if app_id in _STORE_DATA_CACHE:
-        return _STORE_DATA_CACHE[app_id]
-
+def _get_app_data(app_id):
     response = requests.get(
         STORE_DETAILS_URL,
         params={"appids": app_id, "cc": "US", "l": "english"},
@@ -19,42 +11,52 @@ def _get_store_data(app_id):
     )
     response.raise_for_status()
 
-    payload = response.json()
-    result = payload.get(str(app_id)) if isinstance(payload, dict) else None
+    result = response.json().get(str(app_id))
 
     if not result or not result.get("success"):
-        _STORE_DATA_CACHE[app_id] = None
         return None
 
-    data = result.get("data") or {}
-    _STORE_DATA_CACHE[app_id] = data
+    data = result.get("data")
+
+    if not isinstance(data, dict):
+        return None
+
     return data
 
 
 def get_short_description(app_id):
-    data = _get_store_data(app_id)
+    data = _get_app_data(app_id)
 
-    if not data:
-        return ""
+    if data is None:
+        return None
 
-    description = data.get("short_description") or ""
+    description = data.get("short_description")
 
     if not isinstance(description, str):
-        description = str(description)
-
-    description = re.sub(r"<br\s*/?>", "\n", description, flags=re.IGNORECASE)
-    description = re.sub(r"<[^>]+>", " ", description)
-    description = html.unescape(description)
-    description = re.sub(r"[ \t]+", " ", description)
-    description = re.sub(r" *\n *", "\n", description)
+        return None
 
     return description.strip()
 
 
-def get_trailer_url(app_id):
-    data = _get_store_data(app_id)
+def get_header_image_url(app_id):
+    data = _get_app_data(app_id)
 
-    if not data:
+    if data is None:
+        return None
+
+    header_image = data.get("header_image")
+
+    if not isinstance(header_image, str):
+        return None
+
+    header_image = header_image.strip()
+    return header_image or None
+
+
+def get_trailer_url(app_id):
+    data = _get_app_data(app_id)
+
+    if data is None:
         return None
 
     movies = data.get("movies", [])

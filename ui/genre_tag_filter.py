@@ -1,23 +1,44 @@
 import time
 
-from game_classification import (
-    GameClassifier,
-    canonical_feature_key,
-    canonical_genre_name,
-)
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
     QStyledItemDelegate,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
+
+GENRE_CANONICAL_NAMES = {
+    "free to play": "Free To Play",
+}
+
+
+def canonical_genre_name(name):
+    if not isinstance(name, str):
+        return ""
+
+    cleaned = " ".join(name.split())
+
+    if not cleaned:
+        return ""
+
+    return GENRE_CANONICAL_NAMES.get(
+        cleaned.casefold(),
+        cleaned,
+    )
+
+
+def canonical_feature_key(name):
+    if not isinstance(name, str):
+        return ""
+
+    return " ".join(name.split()).casefold()
 
 
 class _CheckListItemDelegate(QStyledItemDelegate):
@@ -145,14 +166,73 @@ class GenreTagFilterWidget(QWidget):
         self._selected_software_genres = set()
         self._selected_tags = set()
 
-        self.classifier = GameClassifier()
+        self._software_exclusive_genre_keys = set()
+        self._software_exclusive_tag_keys = set()
 
-        self.filter_button = QPushButton("Genres / Tags")
-        self.filter_button.clicked.connect(self._open_dialog)
+        self.filter_button = QPushButton()
+        self.filter_button.setCheckable(True)
+        self.filter_button.setToolTip(
+            "Show or hide the full Genres / Tags filter panel."
+        )
+        self.filter_button.toggled.connect(self._expanded_changed)
+
+        self.game_genres_list = _SearchableCheckList(self)
+        self.software_genres_list = _SearchableCheckList(self)
+        self.tags_list = _SearchableCheckList(self)
+
+        self.game_genres_list.selection_changed.connect(self._sync_from_controls)
+        self.software_genres_list.selection_changed.connect(self._sync_from_controls)
+        self.tags_list.selection_changed.connect(self._sync_from_controls)
+
+        self.filter_panel = QFrame(self)
+        self.filter_panel.setFrameShape(QFrame.Shape.StyledPanel)
+        self.filter_panel.setMaximumHeight(300)
+
+        panel_layout = QHBoxLayout(self.filter_panel)
+        panel_layout.setContentsMargins(8, 8, 8, 8)
+        panel_layout.setSpacing(10)
+
+        panel_layout.addWidget(
+            self._create_filter_column("Game Genres", self.game_genres_list),
+            1,
+        )
+        panel_layout.addWidget(
+            self._create_filter_column(
+                "Software Genres",
+                self.software_genres_list,
+            ),
+            1,
+        )
+        panel_layout.addWidget(
+            self._create_filter_column("Tags", self.tags_list),
+            2,
+        )
+
+        self.filter_panel.setVisible(False)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         layout.addWidget(self.filter_button)
+        layout.addWidget(self.filter_panel)
+
+        self._update_button_text()
+
+    @staticmethod
+    def _create_filter_column(title, checklist):
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        heading = QLabel(title)
+        font = heading.font()
+        font.setBold(True)
+        heading.setFont(font)
+
+        layout.addWidget(heading)
+        layout.addWidget(checklist, 1)
+        return container
 
     def selected_game_genres(self):
         return tuple(sorted(self._selected_game_genres, key=str.casefold))
@@ -185,6 +265,7 @@ class GenreTagFilterWidget(QWidget):
         self._selected_game_genres.clear()
         self._selected_software_genres.clear()
         self._selected_tags.clear()
+        self._sync_control_selection()
         self._update_button_text()
         self.filters_changed.emit()
 
@@ -205,6 +286,7 @@ class GenreTagFilterWidget(QWidget):
             self._available_software_genres
         )
         self._selected_tags = tags & set(self._available_tags)
+        self._sync_control_selection()
         self._update_button_text()
 
     def remove_filter(self, category, value):
@@ -219,6 +301,7 @@ class GenreTagFilterWidget(QWidget):
             return
 
         target.remove(value)
+        self._sync_control_selection()
         self._update_button_text()
         self.filters_changed.emit()
 
@@ -261,13 +344,18 @@ class GenreTagFilterWidget(QWidget):
                         display,
                     )
 
-        self.classifier = GameClassifier(games)
+        game_genre_keys = set(official_game_genres)
+        software_genre_keys = set(official_software_genres)
+        game_tag_keys = set(official_game_tags)
+        software_tag_keys = set(official_software_tags)
+
+        self._software_exclusive_genre_keys = software_genre_keys - game_genre_keys
+        self._software_exclusive_tag_keys = software_tag_keys - game_tag_keys
 
         game_genres = dict(official_game_genres)
         software_genres = {
             key: official_software_genres[key]
-            for key in self.classifier.software_exclusive_genre_keys
-            if key in official_software_genres
+            for key in self._software_exclusive_genre_keys
         }
         all_tags = {
             **official_game_tags,
@@ -292,7 +380,7 @@ class GenreTagFilterWidget(QWidget):
                     display = canonical_genre_name(genre)
                     key = canonical_feature_key(display)
 
-                    if key in self.classifier.software_exclusive_genre_keys:
+                    if key in self._software_exclusive_genre_keys:
                         software_genres.setdefault(key, display)
 
             for tag in getattr(game, "tags", {}) or {}:
@@ -337,13 +425,74 @@ class GenreTagFilterWidget(QWidget):
             key=str.casefold,
         )
         self._available_tags = sorted(tags, key=str.casefold)
+
+        self.game_genres_list.set_available(self._available_game_genres)
+        self.software_genres_list.set_available(self._available_software_genres)
+        self.tags_list.set_available(self._available_tags)
+        self._sync_control_selection()
         self._update_button_text()
 
     def inferred_steam_type(self, game):
-        return self.classifier.inferred_steam_type(game)
+        is_test_build = getattr(game, "is_test_build", None)
+
+        if callable(is_test_build) and is_test_build():
+            return "test"
+
+        raw_type = getattr(game, "steam_type", "unknown") or "unknown"
+
+        if raw_type != "unknown":
+            return raw_type
+
+        if not getattr(game, "metadata_checked", False):
+            return "unknown"
+
+        genre_keys = {
+            canonical_feature_key(canonical_genre_name(genre))
+            for genre in getattr(game, "genres", []) or []
+            if canonical_genre_name(genre)
+        }
+        tag_keys = {
+            canonical_feature_key(tag)
+            for tag in getattr(game, "tags", {}) or {}
+            if canonical_feature_key(tag)
+        }
+
+        if (
+            genre_keys & self._software_exclusive_genre_keys
+            or tag_keys & self._software_exclusive_tag_keys
+        ):
+            return "software"
+
+        return "game"
 
     def display_steam_type(self, game):
-        return self.classifier.display_steam_type(game)
+        raw_type = getattr(game, "steam_type", "unknown") or "unknown"
+        inferred = self.inferred_steam_type(game)
+
+        if inferred == "test":
+            if raw_type == "unknown":
+                return "Unknown (Test / Beta)"
+
+            return "Test / Beta"
+
+        if raw_type == "unknown":
+            if inferred == "game":
+                return "Unknown (Game)"
+
+            if inferred == "software":
+                return "Unknown (Software)"
+
+            return "Unknown"
+
+        names = {
+            "game": "Game",
+            "software": "Software",
+            "dlc": "DLC",
+            "video": "Video",
+            "hardware": "Hardware",
+        }
+
+        return names.get(raw_type, raw_type.replace("_", " ").title())
 
     def matches_type_filter(self, game, selected_type):
         if selected_type == "All Types":
@@ -387,7 +536,13 @@ class GenreTagFilterWidget(QWidget):
         return raw_type == wanted_type
 
     def is_backlog_eligible(self, game):
-        return self.classifier.is_backlog_eligible(game)
+        return self.inferred_steam_type(game) not in {
+            "test",
+            "software",
+            "dlc",
+            "video",
+            "hardware",
+        }
 
     def matches_game(self, game):
         return self.matches(
@@ -432,58 +587,21 @@ class GenreTagFilterWidget(QWidget):
 
         return not (selected_tag_keys and not selected_tag_keys.issubset(tag_keys))
 
-    def _open_dialog(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Genres / Tags")
-        dialog.resize(520, 560)
+    def _expanded_changed(self, expanded):
+        self.filter_panel.setVisible(expanded)
+        self._update_button_text()
 
-        layout = QVBoxLayout(dialog)
-        tabs = QTabWidget(dialog)
+    def _sync_from_controls(self):
+        self._selected_game_genres = self.game_genres_list.selected()
+        self._selected_software_genres = self.software_genres_list.selected()
+        self._selected_tags = self.tags_list.selected()
+        self._update_button_text()
+        self.filters_changed.emit()
 
-        game_genres = _SearchableCheckList(tabs)
-        software_genres = _SearchableCheckList(tabs)
-        tags = _SearchableCheckList(tabs)
-
-        game_genres.set_available(self._available_game_genres)
-        software_genres.set_available(self._available_software_genres)
-        tags.set_available(self._available_tags)
-
-        game_genres.set_selected(self._selected_game_genres)
-        software_genres.set_selected(self._selected_software_genres)
-        tags.set_selected(self._selected_tags)
-
-        tabs.addTab(game_genres, "Game Genres")
-        tabs.addTab(software_genres, "Software Genres")
-        tabs.addTab(tags, "Tags")
-        layout.addWidget(tabs)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Close
-            | QDialogButtonBox.StandardButton.Reset
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Reset).setText("Clear Filters")
-        layout.addWidget(buttons)
-
-        def sync_selection():
-            self._selected_game_genres = game_genres.selected()
-            self._selected_software_genres = software_genres.selected()
-            self._selected_tags = tags.selected()
-            self._update_button_text()
-            self.filters_changed.emit()
-
-        game_genres.selection_changed.connect(sync_selection)
-        software_genres.selection_changed.connect(sync_selection)
-        tags.selection_changed.connect(sync_selection)
-
-        def clear_all():
-            game_genres.clear_selection()
-            software_genres.clear_selection()
-            tags.clear_selection()
-
-        buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(clear_all)
-        buttons.rejected.connect(dialog.reject)
-
-        dialog.exec()
+    def _sync_control_selection(self):
+        self.game_genres_list.set_selected(self._selected_game_genres)
+        self.software_genres_list.set_selected(self._selected_software_genres)
+        self.tags_list.set_selected(self._selected_tags)
 
     def _update_button_text(self):
         selected_count = (
@@ -491,8 +609,9 @@ class GenreTagFilterWidget(QWidget):
             + len(self._selected_software_genres)
             + len(self._selected_tags)
         )
+        arrow = "▾" if self.filter_button.isChecked() else "▸"
 
         if selected_count:
-            self.filter_button.setText(f"Genres / Tags ({selected_count})")
+            self.filter_button.setText(f"Genres / Tags ({selected_count}) {arrow}")
         else:
-            self.filter_button.setText("Genres / Tags")
+            self.filter_button.setText(f"Genres / Tags {arrow}")

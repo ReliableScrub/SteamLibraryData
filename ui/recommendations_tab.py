@@ -116,10 +116,6 @@ class RecommendationsTab(QWidget):
         self.recommendation_thread = None
         self.recommendation_worker = None
         self._update_busy = False
-        self._inputs_dirty = False
-        self._dirty_during_build = False
-        self._automatic_build = False
-        self._auto_build_blocked = False
 
         self._create_controls()
         self._create_layout()
@@ -148,6 +144,14 @@ class RecommendationsTab(QWidget):
                 "Video",
                 "Hardware",
             ]
+        )
+
+        self.install_filter = QComboBox()
+        self.install_filter.addItems(
+            ["Any Install State", "Installed", "Not Installed"]
+        )
+        self.install_filter.setToolTip(
+            "Narrow recommendations using this computer's current Steam installations."
         )
 
         self.genre_tag_filter = GenreTagFilterWidget(self)
@@ -438,6 +442,8 @@ class RecommendationsTab(QWidget):
 
         filter_row.addWidget(QLabel("Type:"))
         filter_row.addWidget(self.type_filter)
+        filter_row.addWidget(QLabel("Install:"))
+        filter_row.addWidget(self.install_filter)
         filter_row.addWidget(self.genre_tag_filter)
         filter_row.addWidget(QLabel("HLTB Metric:"))
         filter_row.addWidget(self.hltb_metric_filter)
@@ -735,6 +741,7 @@ class RecommendationsTab(QWidget):
 
     def _connect_signals(self):
         self.type_filter.currentTextChanged.connect(self._filters_changed)
+        self.install_filter.currentTextChanged.connect(self._filters_changed)
         self.genre_tag_filter.filters_changed.connect(self._filters_changed)
         self.hltb_metric_filter.currentTextChanged.connect(self._filters_changed)
         self.hltb_min_filter.valueChanged.connect(self._hltb_min_changed)
@@ -787,40 +794,6 @@ class RecommendationsTab(QWidget):
         self._populate_reference_games()
 
         self.refresh()
-
-    def notify_inputs_changed(self):
-        self._inputs_dirty = True
-        self._auto_build_blocked = False
-
-        if self.recommendation_build_running():
-            self._dirty_during_build = True
-
-        self.refresh()
-
-        if self.isVisible() and not self._update_busy:
-            QTimer.singleShot(0, self._maybe_auto_rebuild)
-
-    def on_tab_activated(self):
-        self.refresh()
-        QTimer.singleShot(0, self._maybe_auto_rebuild)
-
-    def _maybe_auto_rebuild(self):
-        if self._auto_build_blocked:
-            return
-
-        if self._update_busy or self.recommendation_build_running():
-            return
-
-        if not self.isVisible():
-            return
-
-        if self.recommendation_state is not None and not self._inputs_dirty:
-            return
-
-        if not self.games:
-            return
-
-        self._start_recommendation_build(automatic=True)
 
     def refresh(self):
         self.genre_tag_filter.set_available_from_games(self.games)
@@ -881,9 +854,6 @@ class RecommendationsTab(QWidget):
         else:
             self.refresh()
 
-            if self.isVisible():
-                QTimer.singleShot(0, self._maybe_auto_rebuild)
-
         self._update_rebuild_controls()
 
     def _update_rebuild_controls(self):
@@ -915,15 +885,9 @@ class RecommendationsTab(QWidget):
             self.rebuild_button.setText("Rebuild Recommendations")
 
     def rebuild_recommendations(self):
-        self._auto_build_blocked = False
-        self._start_recommendation_build(automatic=False)
-
-    def _start_recommendation_build(self, automatic=False):
         if self._update_busy or self.recommendation_build_running():
             return
 
-        self._automatic_build = bool(automatic)
-        self._dirty_during_build = False
         self.saved_status_label.setText("Building personalized recommendations...")
 
         self.recommendation_thread = QThread(self)
@@ -949,40 +913,26 @@ class RecommendationsTab(QWidget):
         self._update_rebuild_controls()
 
     def _recommendations_rebuilt(self):
-        if not self._dirty_during_build:
-            self._inputs_dirty = False
-
-        self._auto_build_blocked = False
         self.refresh()
 
     def _recommendations_rebuild_failed(self, message):
-        self._inputs_dirty = True
-        self._auto_build_blocked = self._automatic_build
         self.saved_status_label.setText("Recommendation rebuild failed.")
         detail = str(message)
-        readiness_failure = "eligible backlog" in detail.casefold()
 
-        if readiness_failure:
+        if "eligible backlog" in detail.casefold():
             detail = f"{detail}\n\n{self._recommendation_readiness_message()}"
 
-        if not self._automatic_build or not readiness_failure:
-            QMessageBox.warning(
-                self,
-                "Recommendations",
-                detail,
-            )
+        QMessageBox.warning(
+            self,
+            "Recommendations",
+            detail,
+        )
 
     def _recommendation_thread_finished(self):
-        needs_followup = self._inputs_dirty and not self._auto_build_blocked
-
         self.recommendation_worker = None
         self.recommendation_thread = None
-        self._automatic_build = False
         self._update_rebuild_controls()
         self.build_busy_changed.emit(False)
-
-        if needs_followup and self.isVisible() and not self._update_busy:
-            QTimer.singleShot(0, self._maybe_auto_rebuild)
 
     def _filters_changed(self):
         self._rebuild_for_you()
@@ -1012,11 +962,13 @@ class RecommendationsTab(QWidget):
 
     def clear_filters(self):
         self.type_filter.blockSignals(True)
+        self.install_filter.blockSignals(True)
         self.hltb_metric_filter.blockSignals(True)
         self.hltb_min_filter.blockSignals(True)
         self.hltb_max_filter.blockSignals(True)
 
         self.type_filter.setCurrentText("All Types")
+        self.install_filter.setCurrentText("Any Install State")
 
         self.hltb_metric_filter.setCurrentText("Main Story")
 
@@ -1024,6 +976,7 @@ class RecommendationsTab(QWidget):
         self.hltb_max_filter.setValue(0)
 
         self.type_filter.blockSignals(False)
+        self.install_filter.blockSignals(False)
         self.hltb_metric_filter.blockSignals(False)
         self.hltb_min_filter.blockSignals(False)
         self.hltb_max_filter.blockSignals(False)
@@ -1046,6 +999,14 @@ class RecommendationsTab(QWidget):
                 selected_type,
             )
         ):
+            return False
+
+        install_state = self.install_filter.currentText()
+
+        if install_state == "Installed" and game.installed is not True:
+            return False
+
+        if install_state == "Not Installed" and game.installed is not False:
             return False
 
         if (
@@ -1077,6 +1038,7 @@ class RecommendationsTab(QWidget):
     def _has_active_filters(self):
         return (
             self.type_filter.currentText() != "All Types"
+            or self.install_filter.currentText() != "Any Install State"
             or self.genre_tag_filter.has_active_filters()
             or self.hltb_min_filter.value() > 0
             or self.hltb_max_filter.value() > 0
@@ -1160,15 +1122,9 @@ class RecommendationsTab(QWidget):
 
         if self.recommendation_state is None:
             self.for_you_records = []
-
-            if self._inputs_dirty:
-                self.saved_status_label.setText(
-                    "Needs rebuild • saved recommendations are missing or stale."
-                )
-            else:
-                self.saved_status_label.setText(
-                    "Recommendations have not been generated yet."
-                )
+            self.saved_status_label.setText(
+                "Recommendations have not been generated yet."
+            )
             self._clear_for_you_card(
                 "Use Build Recommendations above to create a personalized "
                 "backlog shortlist from your current ratings and library data.",
@@ -1178,10 +1134,8 @@ class RecommendationsTab(QWidget):
 
         if not self.recommendation_records:
             self.for_you_records = []
-            freshness = "Needs rebuild" if self._inputs_dirty else "Up to date"
             self.saved_status_label.setText(
-                f"{freshness} • the current recommendation build has no eligible "
-                "backlog candidates."
+                "The current recommendation build has no eligible backlog candidates."
             )
             self._clear_for_you_card(
                 self._recommendation_readiness_message(),
@@ -1823,12 +1777,7 @@ class RecommendationsTab(QWidget):
         state = self.recommendation_state
 
         if state is None:
-            if self._inputs_dirty:
-                self.saved_status_label.setText(
-                    "Needs rebuild • no saved recommendation build."
-                )
-            else:
-                self.saved_status_label.setText("No saved recommendation build.")
+            self.saved_status_label.setText("No saved recommendation build.")
             return
 
         (
@@ -1842,10 +1791,8 @@ class RecommendationsTab(QWidget):
             candidate_game_count,
         ) = state
 
-        freshness = "Needs rebuild" if self._inputs_dirty else "Up to date"
-
         self.saved_status_label.setText(
-            f"{freshness} • {len(self.recommendation_records)} saved recommendations"
+            f"{len(self.recommendation_records)} saved recommendations"
             f" • {eligible_count} match filters"
             f" • showing {showing_count}"
             f" • {candidate_game_count} candidates scored"
@@ -2566,7 +2513,6 @@ class RecommendationsTab(QWidget):
         super().showEvent(event)
         QTimer.singleShot(0, self._update_media_sizes)
         QTimer.singleShot(0, self._update_responsive_typography)
-        QTimer.singleShot(0, self.on_tab_activated)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
