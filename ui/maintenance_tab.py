@@ -148,6 +148,14 @@ class MaintenanceTab(QWidget):
         self.metadata_progress.setVisible(False)
         self.metadata_progress.setFormat("%v / %m")
 
+        self.steam_features_status = ElidedStatusLabel()
+        self.steam_features_missing_button = QPushButton("Check Next 25")
+        self.steam_features_missing_button.setToolTip("Check up to 25 unchecked eligible games using the Steam Store.")
+        self.steam_features_refresh_button = QPushButton("Refresh Oldest 25")
+        self.steam_features_progress = QProgressBar()
+        self.steam_features_progress.setVisible(False)
+        self.steam_features_progress.setFormat("%v / %m")
+
         self.achievement_status = ElidedStatusLabel()
         self.achievement_refresh_button = QPushButton("Refresh Changed")
         self.achievement_refresh_button.setToolTip(
@@ -165,6 +173,7 @@ class MaintenanceTab(QWidget):
             self.steam_classification_progress,
             self.hltb_progress,
             self.metadata_progress,
+            self.steam_features_progress,
             self.achievement_progress,
         )
         progress_height = max(bar.sizeHint().height() for bar in progress_bars)
@@ -330,12 +339,19 @@ class MaintenanceTab(QWidget):
         metadata_buttons.addWidget(self.metadata_refresh_button)
         updates_grid.addLayout(metadata_buttons, 4, 2)
 
-        updates_grid.addWidget(self.achievement_status, 5, 0)
-        updates_grid.addWidget(self.achievement_progress, 5, 1)
+        updates_grid.addWidget(self.steam_features_status, 5, 0)
+        updates_grid.addWidget(self.steam_features_progress, 5, 1)
+        features_buttons = QHBoxLayout()
+        features_buttons.addWidget(self.steam_features_missing_button)
+        features_buttons.addWidget(self.steam_features_refresh_button)
+        updates_grid.addLayout(features_buttons, 5, 2)
+
+        updates_grid.addWidget(self.achievement_status, 6, 0)
+        updates_grid.addWidget(self.achievement_progress, 6, 1)
 
         achievement_buttons = QHBoxLayout()
         achievement_buttons.addWidget(self.achievement_refresh_button)
-        updates_grid.addLayout(achievement_buttons, 5, 2)
+        updates_grid.addLayout(achievement_buttons, 6, 2)
 
         updates_grid.setColumnStretch(0, 1)
         updates_grid.setColumnStretch(1, 1)
@@ -498,7 +514,7 @@ class MaintenanceTab(QWidget):
         if "cancelled" in lowered or "canceled" in lowered:
             return "warning"
 
-        if source in {"metadata", "achievements"}:
+        if source in {"metadata", "achievements", "steam_features"}:
             match = re.search(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)", text)
 
             if match is not None:
@@ -556,6 +572,7 @@ class MaintenanceTab(QWidget):
             "hltb": self.hltb_status,
             "metadata": self.metadata_status,
             "achievements": self.achievement_status,
+            "steam_features": self.steam_features_status,
         }
 
         label = labels.get(source)
@@ -582,6 +599,7 @@ class MaintenanceTab(QWidget):
             "hltb": self.hltb_progress,
             "metadata": self.metadata_progress,
             "achievements": self.achievement_progress,
+            "steam_features": self.steam_features_progress,
         }
 
         bar = bars.get(source)
@@ -619,7 +637,7 @@ class MaintenanceTab(QWidget):
         retryable_count = sum(
             1
             for failure in failures
-            if failure.get("source") in {"hltb", "metadata", "achievements"}
+            if failure.get("source") in {"hltb", "metadata", "achievements", "steam_features"}
             and failure.get("app_id") is not None
         )
 
@@ -670,6 +688,8 @@ class MaintenanceTab(QWidget):
         self.metadata_refresh_count.setEnabled(enabled)
 
         self.achievement_refresh_button.setEnabled(enabled)
+        self.steam_features_missing_button.setEnabled(enabled)
+        self.steam_features_refresh_button.setEnabled(enabled)
 
         self.hltb_review_button.setEnabled(enabled and self._review_available)
 

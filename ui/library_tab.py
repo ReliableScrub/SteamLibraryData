@@ -16,11 +16,13 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from api.hltb_api import get_hltb_candidate_by_reference
+from api.steam_api import STEAM_FEATURE_CATEGORIES
 from game_classification import GameClassifier
 from game_updates import (
     accept_hltb_candidate,
@@ -551,6 +554,27 @@ class LibraryTab(QWidget):
             ]
         )
 
+        self.steam_features_toggle_button = QPushButton("Steam Features ▸")
+        self.steam_features_toggle_button.setCheckable(True)
+        self.steam_features_toggle_button.setToolTip("Expand Steam feature filters. A game must support every selected feature.")
+        self.clear_steam_features_button = QPushButton("Clear Steam Features")
+        self.clear_steam_features_button.setEnabled(False)
+        self._selected_steam_features = set()
+        self._steam_feature_checkboxes = {}
+        self.steam_features_panel = QFrame()
+        features_grid = QGridLayout(self.steam_features_panel)
+        features_grid.setContentsMargins(12, 6, 12, 8)
+        features_grid.setHorizontalSpacing(20)
+        features_grid.setVerticalSpacing(8)
+        for index, (category_id, name) in enumerate(sorted(STEAM_FEATURE_CATEGORIES.items(), key=lambda item: item[1].casefold())):
+            checkbox = QCheckBox(name)
+            checkbox.toggled.connect(lambda checked, feature_id=category_id: self._steam_feature_toggled(feature_id, checked))
+            features_grid.addWidget(checkbox, index // 3, index % 3)
+            self._steam_feature_checkboxes[category_id] = checkbox
+        for column in range(3):
+            features_grid.setColumnStretch(column, 1)
+        self.steam_features_panel.setVisible(False)
+
         self.data_completeness_filter = QComboBox()
         self.data_completeness_filter.addItems(
             [
@@ -560,6 +584,8 @@ class LibraryTab(QWidget):
                 "Missing HLTB",
                 "Missing Genre / Tags",
                 "Missing Achievements",
+                "Missing Steam Features",
+                "Steam Features Unavailable",
             ]
         )
 
@@ -752,6 +778,9 @@ class LibraryTab(QWidget):
         expander_header_row.addWidget(self.genre_tag_filter.filter_button)
         expander_header_row.addWidget(self.clear_genre_tag_button)
         expander_header_row.addSpacing(8)
+        expander_header_row.addWidget(self.steam_features_toggle_button)
+        expander_header_row.addWidget(self.clear_steam_features_button)
+        expander_header_row.addSpacing(8)
         expander_header_row.addWidget(self.advanced_toggle_button)
         expander_header_row.addWidget(self.advanced_clear_button)
         expander_header_row.addStretch()
@@ -760,6 +789,7 @@ class LibraryTab(QWidget):
         filter_layout.addLayout(hltb_filter_row)
         filter_layout.addLayout(expander_header_row)
         filter_layout.addWidget(self.genre_tag_filter)
+        filter_layout.addWidget(self.steam_features_panel)
 
         summary_frame = QFrame()
         summary_frame.setProperty("summaryStrip", True)
@@ -999,6 +1029,8 @@ class LibraryTab(QWidget):
         self.find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
         self.find_shortcut.activated.connect(self._focus_search)
 
+        self.steam_features_toggle_button.toggled.connect(self._steam_features_expanded_changed)
+        self.clear_steam_features_button.clicked.connect(lambda: self._set_steam_features(set()))
         self.advanced_toggle_button.toggled.connect(self._advanced_expanded_changed)
         self.advanced_clear_button.clicked.connect(self.clear_advanced_filters)
 
@@ -1621,6 +1653,11 @@ class LibraryTab(QWidget):
                 "More Filters ▾" if expanded else "More Filters ▸"
             )
 
+        saved_features = advanced.get("steam_features", []) if isinstance(advanced, dict) else []
+        if isinstance(saved_features, list):
+            self._set_steam_features({feature_id for feature_id in saved_features if type(feature_id) is int}, update=False)
+        features_expanded = settings.get("steam_features_expanded") is True
+        self.steam_features_toggle_button.setChecked(features_expanded)
         self._update_advanced_filter_controls()
         self._apply_library_display_size()
 
@@ -1669,6 +1706,7 @@ class LibraryTab(QWidget):
                 "hltb_metric": self.hltb_metric_filter.currentText(),
                 "hltb_min": self.hltb_min_filter.value(),
                 "hltb_max": self.hltb_max_filter.value(),
+                "steam_features_expanded": self.steam_features_toggle_button.isChecked(),
                 "game_genres": list(self.genre_tag_filter.selected_game_genres()),
                 "software_genres": list(
                     self.genre_tag_filter.selected_software_genres()
@@ -1689,6 +1727,7 @@ class LibraryTab(QWidget):
                     "data_completeness_mode": (
                         self.data_completeness_filter.currentText()
                     ),
+                    "steam_features": sorted(self._selected_steam_features),
                 },
                 "sort_column": self.header_sort_column,
                 "sort_order": (
@@ -2024,6 +2063,7 @@ class LibraryTab(QWidget):
             self.last_played_filter.setCurrentText("Any")
             self.data_completeness_filter.setCurrentText("Any")
             self.genre_tag_filter.clear_filters()
+            self._set_steam_features(set(), update=False)
         finally:
             for control in controls:
                 control.blockSignals(False)
@@ -2214,6 +2254,14 @@ class LibraryTab(QWidget):
                 )
             )
 
+        if self._selected_steam_features:
+            selected = set(self._selected_steam_features)
+            names = [STEAM_FEATURE_CATEGORIES[feature_id] for feature_id in sorted(selected) if feature_id in STEAM_FEATURE_CATEGORIES]
+            specs.append((
+                "Features: " + ", ".join(names),
+                lambda checked=False: self._set_steam_features(set()),
+            ))
+
         return specs
 
     def _update_filter_summary(self):
@@ -2305,6 +2353,39 @@ class LibraryTab(QWidget):
             "More Filters ▾" if expanded else "More Filters ▸"
         )
         self._save_library_view()
+
+    def _steam_features_expanded_changed(self, expanded):
+        self.steam_features_panel.setVisible(expanded)
+        self._steam_features_button_text()
+        self._save_library_view()
+
+    def _steam_feature_toggled(self, feature_id, checked):
+        if checked:
+            self._selected_steam_features.add(feature_id)
+        else:
+            self._selected_steam_features.discard(feature_id)
+        self._steam_features_button_text()
+        self.apply_filters()
+        self._save_library_view()
+
+    def _set_steam_features(self, feature_ids, update=True):
+        selected = set(feature_ids) & set(STEAM_FEATURE_CATEGORIES)
+        self._selected_steam_features = selected
+        for feature_id, checkbox in self._steam_feature_checkboxes.items():
+            checkbox.blockSignals(True)
+            checkbox.setChecked(feature_id in selected)
+            checkbox.blockSignals(False)
+        self._steam_features_button_text()
+        if update:
+            self.apply_filters()
+            self._save_library_view()
+
+    def _steam_features_button_text(self):
+        count = len(self._selected_steam_features)
+        arrow = "▾" if self.steam_features_toggle_button.isChecked() else "▸"
+        suffix = f" ({count})" if count else ""
+        self.steam_features_toggle_button.setText(f"Steam Features{suffix} {arrow}")
+        self.clear_steam_features_button.setEnabled(count > 0)
 
     def _advanced_filter_changed(self, *_):
         self._update_advanced_filter_controls()
@@ -2497,6 +2578,12 @@ class LibraryTab(QWidget):
         if mode == "Missing Achievements":
             return not game.achievements_checked
 
+        if mode == "Missing Steam Features":
+            return not game.steam_features_checked and not game.steam_features_unavailable
+
+        if mode == "Steam Features Unavailable":
+            return game.steam_features_unavailable
+
         return True
 
     def _matches_advanced_filters(self, game, now):
@@ -2505,6 +2592,10 @@ class LibraryTab(QWidget):
             and self._matches_playtime_hltb_filter(game)
             and self._matches_last_played_filter(game, now)
             and self._matches_data_completeness_filter(game)
+            and (not self._selected_steam_features or (
+                game.steam_features_checked
+                and self._selected_steam_features.issubset(game.steam_feature_ids)
+            ))
         )
 
     def hltb_min_changed(self, min_hours):
@@ -2889,10 +2980,19 @@ class LibraryTab(QWidget):
 
         self.game_description.setText(description_text)
 
+        if game.steam_features_unavailable:
+            features_text = "Store listing unavailable"
+        elif not game.steam_features_checked:
+            features_text = "Not checked"
+        else:
+            feature_names = [STEAM_FEATURE_CATEGORIES[feature_id] for feature_id in sorted(game.steam_feature_ids) if feature_id in STEAM_FEATURE_CATEGORIES]
+            features_text = ", ".join(feature_names) if feature_names else "None listed"
+
         refresh_text = (
             f"HLTB {self._refresh_age_text(game.hltb_updated_at)}"
             f" • Genre / Tags {self._refresh_age_text(game.metadata_updated_at)}"
             f" • Achievements {self._refresh_age_text(game.achievements_updated_at)}"
+            f" • Features {self._refresh_age_text(game.steam_features_updated_at)}"
         )
 
         self.game_details.setText(
@@ -2905,6 +3005,7 @@ class LibraryTab(QWidget):
             f"HLTB ({hltb_metric}): {hltb_text}\n"
             f"Achievements: {achievement_text}\n"
             f"Data refreshed: {refresh_text}\n\n"
+            f"Steam Features: {features_text}\n\n"
             f"Genres: {genres}\n\n"
             f"Tags: {tags}"
         )

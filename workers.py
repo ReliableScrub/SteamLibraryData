@@ -1,5 +1,7 @@
 from threading import Event
 
+import requests
+
 from PySide6.QtCore import QObject, Signal, Slot
 
 from api.achievements_api import (
@@ -9,6 +11,9 @@ from api.achievements_api import (
 from api.hltb_api import HLTBError
 from api.steam_api import (
     SteamApiError,
+    SteamRateLimitError,
+    SteamStoreDetailsUnavailable,
+    get_store_feature_ids,
     SteamApiKeyRejected,
     SteamClassificationCancelled,
     classify_owned_apps,
@@ -367,5 +372,107 @@ class BatchUpdateWorker(QObject):
                 if self._cancel_requested.is_set():
                     break
 
+        finally:
+            self.finished.emit()
+
+
+class SteamFeatureUpdateWorker(QObject):
+    """Paced Steam Store lookups with cancellable rate-limit cooldowns."""
+
+    status_changed = Signal(str)
+    progress_changed = Signal(int, int)
+    item_failed = Signal(int, str)
+    finished = Signal()
+
+    def __init__(self, games, request_interval=1.5, rate_limit_delays=(30, 60, 120)):
+        super().__init__()
+        self.games = list(games)
+        self.request_interval = request_interval
+        self.rate_limit_delays = tuple(rate_limit_delays)
+        self._cancel_requested = Event()
+
+    def cancel(self):
+        self._cancel_requested.set()
+
+    @Slot()
+    def run(self):
+        from storage.database import mark_steam_feature_unavailable, save_steam_feature_data
+        import time
+
+        try:
+            with requests.Session() as session:
+                total = len(self.games)
+                self.status_changed.emit(f"Steam Features: Starting {total:,} game checks...")
+                for index, game in enumerate(self.games, 1):
+                    if self._cancel_requested.is_set():
+                        break
+
+                    self.status_changed.emit(f"Steam Features: Checking {index:,}/{total:,} - {game.name}...")
+                    started = time.monotonic()
+                    stop_for_rate_limit = False
+                    try:
+                        category_ids = None
+                        for retry, delay in enumerate((*self.rate_limit_delays, None)):
+                            if self._cancel_requested.is_set():
+                                break
+                            try:
+                                category_ids = get_store_feature_ids(game.app_id, session=session)
+                                break
+                            except SteamRateLimitError:
+                                if delay is None:
+                                    raise
+                                self.status_changed.emit(
+                                    f"Steam Features: Steam rate limited at {index:,}/{total:,}; "
+                                    f"cooling down {delay}s (retry {retry + 1}/{len(self.rate_limit_delays)})..."
+                                )
+                                if self._cancel_requested.wait(delay):
+                                    break
+
+                        if self._cancel_requested.is_set():
+                            break
+                        if category_ids is None:
+                            raise SteamApiError("Steam Store returned no feature result.")
+
+                        old_ids = game.steam_feature_ids
+                        old_checked = game.steam_features_checked
+                        old_updated = game.steam_features_updated_at
+                        old_unavailable = game.steam_features_unavailable
+                        game.steam_feature_ids = category_ids
+                        game.steam_features_checked = True
+                        game.steam_features_updated_at = None
+                        try:
+                            save_steam_feature_data(game)
+                        except Exception:
+                            game.steam_feature_ids = old_ids
+                            game.steam_features_checked = old_checked
+                            game.steam_features_updated_at = old_updated
+                            game.steam_features_unavailable = old_unavailable
+                            raise
+                    except SteamStoreDetailsUnavailable:
+                        if self._cancel_requested.is_set():
+                            break
+                        try:
+                            mark_steam_feature_unavailable(game)
+                        except Exception as error:  # noqa: BLE001
+                            self.item_failed.emit(game.app_id, f"Steam Features failed for {game.name}: {_format_worker_error(error)}")
+                    except SteamRateLimitError as error:
+                        self.item_failed.emit(game.app_id, f"Steam Features failed for {game.name}: {_format_worker_error(error)}")
+                        stop_for_rate_limit = True
+                    except Exception as error:  # noqa: BLE001
+                        if self._cancel_requested.is_set():
+                            break
+                        self.item_failed.emit(game.app_id, f"Steam Features failed for {game.name}: {_format_worker_error(error)}")
+
+                    self.progress_changed.emit(index, len(self.games))
+                    if stop_for_rate_limit:
+                        self.status_changed.emit(
+                            f"Steam Features: Rate limit persisted after retries; "
+                            f"stopped at {index:,}/{total:,}. Remaining games stay unchecked."
+                        )
+                        break
+                    if index < len(self.games):
+                        remaining = max(0.0, self.request_interval - (time.monotonic() - started))
+                        if self._cancel_requested.wait(remaining):
+                            break
         finally:
             self.finished.emit()

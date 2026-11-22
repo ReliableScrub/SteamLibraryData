@@ -320,6 +320,13 @@ class MainWindow(QMainWindow):
             self.start_changed_achievement_refresh
         )
 
+        self.maintenance_tab.steam_features_missing_button.clicked.connect(
+            self.start_missing_steam_features
+        )
+        self.maintenance_tab.steam_features_refresh_button.clicked.connect(
+            self.start_oldest_steam_features
+        )
+
         self.maintenance_tab.update_all_button.clicked.connect(
             self.start_missing_data_update
         )
@@ -328,6 +335,10 @@ class MainWindow(QMainWindow):
 
         self.maintenance_tab.view_failures_button.clicked.connect(
             self.show_update_failures
+        )
+
+        self.maintenance_tab.retry_failures_button.clicked.connect(
+            self.retry_failed_updates
         )
 
         self.maintenance_tab.change_steam_id_button.clicked.connect(
@@ -460,7 +471,7 @@ class MainWindow(QMainWindow):
             "\n"
             "On launch, SteamLibraryData refreshes the Steam library and then "
             "automatically checks any missing classification, HLTB, Genre / Tags, "
-            "and achievement data. Existing completed data is not re-downloaded just "
+            "achievements, and Steam Features. Existing completed data is not re-downloaded just "
             "because the app started. Long updates can be cancelled from Maintenance.\n"
             "\n"
             "HOWLONGTOBEAT\n"
@@ -500,6 +511,7 @@ class MainWindow(QMainWindow):
             "hltb": "HLTB",
             "metadata": "Genre / Tags",
             "achievements": "Achievements",
+            "steam_features": "Steam Features",
         }
 
         grouped = {}
@@ -516,6 +528,7 @@ class MainWindow(QMainWindow):
             "hltb",
             "metadata",
             "achievements",
+            "steam_features",
             "update",
         ):
             messages = grouped.pop(source, [])
@@ -701,6 +714,21 @@ class MainWindow(QMainWindow):
             return
 
         self.update_controller.start_changed_achievement_refresh(self.steam_id)
+
+    def start_missing_steam_features(self):
+        result = self.update_controller.start_missing_steam_features()
+        if result == "nothing":
+            QMessageBox.information(self, "Steam Features", "No unchecked eligible games remain.")
+
+    def start_oldest_steam_features(self):
+        result = self.update_controller.start_oldest_steam_features()
+        if result == "nothing":
+            QMessageBox.information(self, "Steam Features", "No checked feature entries are available to refresh.")
+
+    def retry_failed_updates(self):
+        result = self.update_controller.retry_failures(self.steam_id)
+        if result == "nothing":
+            QMessageBox.information(self, "Retry Failed", "No retryable failures remain.")
 
     def cancel_updates(self):
         self.maintenance_tab.cancel_updates_button.setEnabled(False)

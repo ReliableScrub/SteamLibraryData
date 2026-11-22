@@ -46,6 +46,9 @@ def initialize_database():
                 steamspy_positive INTEGER,
                 steamspy_negative INTEGER,
                 steam_short_description TEXT,
+                steam_features_checked INTEGER NOT NULL DEFAULT 0,
+                steam_features_unavailable INTEGER NOT NULL DEFAULT 0,
+                steam_features_updated_at INTEGER,
 
                 hltb_main REAL,
                 hltb_main_extra REAL,
@@ -66,6 +69,14 @@ def initialize_database():
                 achievements_playtime_minutes INTEGER,
 
                 manual_status TEXT DEFAULT NULL
+            );
+
+            --sql
+            CREATE TABLE IF NOT EXISTS game_steam_features (
+                app_id INTEGER NOT NULL,
+                category_id INTEGER NOT NULL,
+                PRIMARY KEY (app_id, category_id),
+                FOREIGN KEY (app_id) REFERENCES games(app_id) ON DELETE CASCADE
             );
 
             --sql
@@ -475,6 +486,52 @@ def save_metadata_data(game):
             )
 
 
+def save_steam_feature_data(game):
+    """Replace feature IDs after a successful Store lookup only.
+
+    An empty set is valid when the Store returned a categories list with no
+    tracked features. Failed/unavailable lookups must not call this function.
+    """
+    if not game.steam_features_checked:
+        raise ValueError("Cannot persist unchecked Steam feature metadata.")
+
+    feature_ids = game.steam_feature_ids
+    if not isinstance(feature_ids, (set, frozenset)) or any(
+        isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        for value in feature_ids
+    ):
+        raise ValueError("Steam feature IDs must be a set of positive integers.")
+
+    updated_at = game.steam_features_updated_at or int(time.time())
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "UPDATE games SET steam_features_checked = 1, steam_features_unavailable = 0, steam_features_updated_at = ? WHERE app_id = ?",
+            (updated_at, game.app_id),
+        )
+        _require_game_row(cursor, game)
+        connection.execute("DELETE FROM game_steam_features WHERE app_id = ?", (game.app_id,))
+        connection.executemany(
+            "INSERT INTO game_steam_features (app_id, category_id) VALUES (?, ?)",
+            ((game.app_id, category_id) for category_id in sorted(feature_ids)),
+        )
+    game.steam_features_updated_at = updated_at
+    game.steam_features_unavailable = False
+
+
+def mark_steam_feature_unavailable(game):
+    """Mark an explicit Store success=false as unavailable, without claiming features are absent."""
+    if game.steam_features_checked:
+        # Preserve previously verified features when a Store listing disappears.
+        return
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "UPDATE games SET steam_features_unavailable = 1 WHERE app_id = ?",
+            (game.app_id,),
+        )
+        _require_game_row(cursor, game)
+    game.steam_features_unavailable = True
+
+
 def save_achievement_data(game):
     with get_connection() as connection:
         cursor = connection.execute(
@@ -603,7 +660,10 @@ def load_games():
                 manual_status,
                 metadata_updated_at,
                 hltb_updated_at,
-                steam_short_description
+                steam_short_description,
+                steam_features_checked,
+                steam_features_updated_at,
+                steam_features_unavailable
             FROM games
         """).fetchall()
 
@@ -628,6 +688,12 @@ def load_games():
             """
         ).fetchall():
             tags_by_app_id.setdefault(app_id, {})[tag_name] = weight
+
+        features_by_app_id = {}
+        for app_id, category_id in connection.execute(
+            "SELECT app_id, category_id FROM game_steam_features"
+        ).fetchall():
+            features_by_app_id.setdefault(app_id, set()).add(category_id)
 
         games = []
 
@@ -665,6 +731,10 @@ def load_games():
                 metadata_updated_at=row[26],
                 hltb_updated_at=row[27],
                 steam_short_description=row[28],
+                steam_features_checked=bool(row[29]),
+                steam_features_updated_at=row[30],
+                steam_features_unavailable=bool(row[31]),
+                steam_feature_ids=features_by_app_id.get(app_id, set()),
             )
             games.append(game)
 
@@ -1020,6 +1090,15 @@ def ensure_game_columns(conn):
 
     if "steam_short_description" not in columns:
         conn.execute("ALTER TABLE games ADD COLUMN steam_short_description TEXT")
+
+    if "steam_features_checked" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_features_checked INTEGER NOT NULL DEFAULT 0")
+
+    if "steam_features_updated_at" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_features_updated_at INTEGER")
+
+    if "steam_features_unavailable" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_features_unavailable INTEGER NOT NULL DEFAULT 0")
 
 
 def reset_empty_hltb_checks():

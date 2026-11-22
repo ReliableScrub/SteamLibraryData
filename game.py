@@ -66,6 +66,11 @@ class Game:
     steamspy_negative: int | None = None
     steam_short_description: str | None = None
 
+    steam_feature_ids: set[int] = field(default_factory=set)
+    steam_features_checked: bool = False
+    steam_features_unavailable: bool = False
+    steam_features_updated_at: int | None = None
+
     hltb_main: float | None = None
     hltb_main_extra: float | None = None
     hltb_completionist: float | None = None

@@ -2,7 +2,41 @@
 
 All notable changes to SteamLibraryData will be documented in this file.
 
-## [Unreleased]
+## [1.1.2] 
+
+### Added
+- Added Steam Store feature metadata collection, including Steam Cloud, Workshop, controller support, multiplayer, co-op, and Remote Play.
+- Added persistent feature metadata storage and automatic database migration.
+- Added a dedicated, expandable Steam Features filter panel in Library.
+- Added multi-feature filtering with AND matching.
+- Added Steam Features information to selected-game details.
+- Added Check Next 25, Check All Remaining, and Refresh Oldest 25 maintenance actions.
+- Integrated limited Steam Features collection into Update Missing Data.
+- Added feature collection progress, cancellation, and failed-item retry support.
+
+### Improved
+- Distinguished unavailable Steam Store listings from temporary request failures.
+- Prevented unavailable listings from repeatedly appearing as ordinary update failures.
+- Added request pacing and rate-limit handling for Steam Store queries.
+- Preserved collected feature data between application sessions.
+- Added persistent Steam Features filter selections and independent expansion controls.
+- Kept Steam Features filters separate from Genres / Tags and More Filters.
+
+## [1.1.1]
+
+### Library and Filtering
+
+- Added Installed and Not Installed filtering based on the local Steam installation.
+- Added asynchronous Steam install rescanning and selected-game install information, including opening the game's install folder.
+- Added a Hide Completed shortcut for backlog browsing.
+- Added installed-state filtering to Recommendations.
+- Improved achievement and remaining-time filtering.
+- Improved descending sorting for numeric and date-based columns.
+- Reworked Genres / Tags into an inline expandable filter panel.
+- Reworked More Filters so it can remain open alongside Genres / Tags, with numeric controls shown only when their corresponding filter is enabled.
+- Moved the library summary directly above the game table and expanded it to show the visible/total game count and useful library totals.
+- Added a hashed Steam artwork fallback while preserving existing game-description handling.
+- Improved spacing, naming, and general layout of the Library filter area.
 
 ## [1.1.0]
 

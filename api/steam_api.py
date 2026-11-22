@@ -20,6 +20,33 @@ STORE_PAGE_SIZE = 50_000
 STORE_REQUEST_TIMEOUT = 30
 STORE_MAX_ATTEMPTS = 3
 STEAM_API_VALIDATION_TIMEOUT = 10
+STEAM_STORE_DETAILS_URL = "https://store.steampowered.com/api/appdetails"
+STEAM_STORE_DETAILS_TIMEOUT = 20
+
+# Store feature category IDs are distinct from SteamSpy community tags.
+# Keep IDs as the canonical persisted representation; labels are for display.
+STEAM_FEATURE_CATEGORIES = {
+    1: "Multi-player",
+    2: "Single-player",
+    9: "Co-op",
+    18: "Partial Controller Support",
+    22: "Steam Achievements",
+    23: "Steam Cloud",
+    28: "Full Controller Support",
+    30: "Steam Workshop",
+    36: "Online PvP",
+    37: "Shared/Split Screen PvP",
+    38: "Online Co-op",
+    39: "Shared/Split Screen Co-op",
+    41: "Remote Play on Phone",
+    42: "Remote Play on Tablet",
+    43: "Remote Play on TV",
+    44: "Remote Play Together",
+    47: "LAN PvP",
+    48: "LAN Co-op",
+    49: "PvP",
+    59: "Steam Input API Supported",
+}
 
 
 class SteamApiKeyRejected(Exception):
@@ -39,6 +66,11 @@ class SteamApiError(RuntimeError):
 
 
 class SteamRateLimitError(SteamApiError):
+    pass
+
+
+class SteamStoreDetailsUnavailable(SteamApiError):
+    """Store explicitly reports no available listing for this AppID."""
     pass
 
 
@@ -116,6 +148,73 @@ def _get_steam_json(
         raise SteamResponseError("Steam returned an unexpected response.")
 
     return data
+
+
+def parse_store_feature_ids(payload, app_id):
+    """Parse one successful appdetails response; reject ambiguous/missing data.
+
+    Returns the recognized feature category IDs. Failure or an absent category
+    list raises SteamResponseError rather than implying that features are absent.
+    """
+    if not isinstance(payload, dict):
+        raise SteamResponseError("Steam Store returned an unexpected response.")
+
+    result = payload.get(str(app_id))
+    if not isinstance(result, dict):
+        raise SteamResponseError(f"Steam Store returned malformed details for AppID {app_id}.")
+    if result.get("success") is False:
+        raise SteamStoreDetailsUnavailable(f"Steam Store details unavailable for AppID {app_id}.")
+    if result.get("success") is not True:
+        raise SteamResponseError(f"Steam Store returned an ambiguous response for AppID {app_id}.")
+
+    data = result.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("categories"), list):
+        raise SteamResponseError(f"Steam Store categories unavailable for AppID {app_id}.")
+
+    ids = set()
+    for category in data["categories"]:
+        if not isinstance(category, dict):
+            raise SteamResponseError("Steam Store returned malformed feature categories.")
+        value = category.get("id")
+        if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).isdigit():
+            raise SteamResponseError("Steam Store returned malformed feature category IDs.")
+        category_id = int(value)
+        if category_id in STEAM_FEATURE_CATEGORIES:
+            ids.add(category_id)
+    return ids
+
+
+def get_store_feature_ids(app_id, session=None):
+    """Fetch public Steam Store feature categories (no Steam Web API key).
+
+    Intended for a paced, cancellable background worker. Do not call on the
+    GUI thread or in an unthrottled owned-library loop.
+    """
+    if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
+        raise ValueError("AppID must be a positive integer.")
+
+    requester = session if session is not None else requests
+    try:
+        response = requester.get(
+            STEAM_STORE_DETAILS_URL,
+            params={"appids": app_id, "l": "english"},
+            timeout=STEAM_STORE_DETAILS_TIMEOUT,
+        )
+    except (requests.Timeout, requests.ConnectionError) as error:
+        raise SteamUnavailableError("Could not reach Steam Store.") from error
+    except requests.RequestException as error:
+        raise SteamApiError("Steam Store request failed.") from error
+
+    if response.status_code == 429:
+        raise SteamRateLimitError("Steam Store rate limit reached.")
+    if response.status_code in (403, 503) or 500 <= response.status_code < 600:
+        raise SteamUnavailableError(f"Steam Store returned HTTP {response.status_code}.")
+    try:
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as error:
+        raise SteamResponseError("Steam Store returned an invalid response.") from error
+    return parse_store_feature_ids(payload, app_id)
 
 
 def get_owned_games(steam_id: str, steam_api_key: str) -> list[Game]:

@@ -19,6 +19,7 @@ from workers import (
     BatchUpdateWorker,
     SteamClassificationWorker,
     SteamLibraryRefreshWorker,
+    SteamFeatureUpdateWorker,
 )
 
 BATCH_SIZE = 5
@@ -345,6 +346,10 @@ class UpdateController(QObject):
         game = self._failure_game(message, games, completed)
         self._record_item_failure(source, message, game)
 
+    def _record_feature_failure(self, app_id, message):
+        game = next((g for g in self._batch_games if g.app_id == app_id), None)
+        self._record_item_failure("steam_features", message, game)
+
     def _batch_status_changed(self, text):
         self.status_changed.emit(self._batch_source, text)
 
@@ -378,6 +383,7 @@ class UpdateController(QObject):
         return any(
             game.classification_updated_at is None
             or not game.metadata_checked
+            or (classifier.is_backlog_eligible(game) and not game.steam_features_checked and not game.steam_features_unavailable)
             or (
                 classifier.is_backlog_eligible(game)
                 and (not game.hltb_checked or not game.achievements_checked)
@@ -429,6 +435,46 @@ class UpdateController(QObject):
             return "1 day"
 
         return f"{age_days} days"
+
+    def steam_feature_refreshable_games(self):
+        classifier = self._classifier()
+        return [game for game in self.games if game.steam_features_checked and classifier.is_backlog_eligible(game)]
+
+    def oldest_steam_feature_games(self, limit=25):
+        return self._oldest_first(self.steam_feature_refreshable_games(), "steam_features_updated_at", limit)
+
+    def missing_steam_feature_games(self):
+        classifier = self._classifier()
+        return [
+            game for game in self.games
+            if not game.steam_features_checked
+            and not game.steam_features_unavailable
+            and classifier.is_backlog_eligible(game)
+        ]
+
+    def missing_steam_feature_count(self):
+        return len(self.missing_steam_feature_games())
+
+    def start_missing_steam_features(self, limit=25):
+        if self.is_running():
+            return "busy"
+        games = self.missing_steam_feature_games()
+        if not games:
+            return "nothing"
+        if limit is not None:
+            games = games[:max(0, int(limit))]
+        if not games:
+            return "nothing"
+        return self._start_batch(games, None, "steam_features", "Steam Features", "Checking features for")
+
+    def start_all_remaining_steam_features(self):
+        return self.start_missing_steam_features(limit=None)
+
+    def start_oldest_steam_features(self, limit=25):
+        if self.is_running():
+            return "busy"
+        games = self.oldest_steam_feature_games(limit)
+        return self._start_batch(games, None, "steam_features", "Steam Features", "Refreshing features for") if games else "nothing"
 
     def metadata_refreshable_games(self):
         return [game for game in self.games if game.metadata_checked]
@@ -610,6 +656,15 @@ class UpdateController(QObject):
             "metadata",
             f"Genre / Tag Data: {metadata_checked} / {len(self.games)} checked | "
             f"oldest: {metadata_oldest}",
+        )
+
+        feature_games = [game for game in eligible_games]
+        feature_checked = sum(game.steam_features_checked for game in feature_games)
+        feature_unavailable = sum(game.steam_features_unavailable for game in feature_games)
+        self.status_changed.emit(
+            "steam_features",
+            f"Steam Features: {feature_checked} / {len(feature_games)} checked | "
+            f"{feature_unavailable} unavailable",
         )
 
         achievement_checked = sum(
@@ -1098,7 +1153,9 @@ class UpdateController(QObject):
 
         self._batch_thread = QThread()
 
-        if source == "achievements":
+        if source == "steam_features":
+            self._batch_worker = SteamFeatureUpdateWorker(games)
+        elif source == "achievements":
             self._batch_worker = AchievementUpdateWorker(
                 games,
                 steam_id,
@@ -1120,9 +1177,12 @@ class UpdateController(QObject):
         self._batch_worker.status_changed.connect(self._batch_status_changed)
 
         self._batch_worker.progress_changed.connect(self._batch_progress)
-        self._batch_worker.item_failed.connect(
-            lambda message, source=source: self._record_batch_failure(source, message)
-        )
+        if source == "steam_features":
+            self._batch_worker.item_failed.connect(self._record_feature_failure)
+        else:
+            self._batch_worker.item_failed.connect(
+                lambda message, source=source: self._record_batch_failure(source, message)
+            )
         self._batch_worker.finished.connect(self._batch_thread.quit)
         self._batch_worker.finished.connect(self._batch_worker.deleteLater)
 
@@ -1143,7 +1203,7 @@ class UpdateController(QObject):
             True,
         )
 
-        if self._batch_source == "metadata":
+        if self._batch_source in {"metadata", "steam_features"}:
             self.data_changed.emit()
 
     def _batch_finished(self):
@@ -1227,7 +1287,14 @@ class UpdateController(QObject):
             if not game.achievements_checked and classifier.is_backlog_eligible(game)
         ]
 
-        if not hltb_games and not metadata_games and not achievement_games:
+        feature_games = [
+            game for game in self.games
+            if classifier.is_backlog_eligible(game)
+            and not game.steam_features_checked
+            and not game.steam_features_unavailable
+        ]
+
+        if not hltb_games and not metadata_games and not achievement_games and not feature_games:
             self.progress_changed.emit("all", 0, 0, False)
             self.status_changed.emit("all", "Missing Data: Complete")
             self.busy_changed.emit(False)
@@ -1237,7 +1304,7 @@ class UpdateController(QObject):
             return "steam_id_required"
 
         self._combined_total = (
-            len(hltb_games) + len(metadata_games) + len(achievement_games)
+            len(hltb_games) + len(metadata_games) + len(achievement_games) + len(feature_games)
         )
         self._combined_progress = {}
         self._combined_games = {}
@@ -1249,6 +1316,8 @@ class UpdateController(QObject):
             self._combined_progress["metadata"] = 0
         if achievement_games:
             self._combined_progress["achievements"] = 0
+        if feature_games:
+            self._combined_progress["steam_features"] = 0
 
         self.status_changed.emit("all", "Missing Data: Updating...")
         self.progress_changed.emit(
@@ -1283,6 +1352,14 @@ class UpdateController(QObject):
                 steam_id=steam_id,
             )
 
+        if feature_games:
+            self._start_combined_source(
+                source="steam_features",
+                games=feature_games,
+                updater=None,
+                action_text="Checking Steam features for",
+            )
+
         self.busy_changed.emit(True)
         return "started"
 
@@ -1301,7 +1378,9 @@ class UpdateController(QObject):
 
         thread = QThread()
 
-        if source == "achievements":
+        if source == "steam_features":
+            worker = SteamFeatureUpdateWorker(games)
+        elif source == "achievements":
             worker = AchievementUpdateWorker(
                 games,
                 steam_id,
@@ -1336,11 +1415,16 @@ class UpdateController(QObject):
                 total,
             )
         )
-        worker.item_failed.connect(
-            lambda message, source=source: self._record_combined_failure(
-                source, message
+        if source == "steam_features":
+            worker.item_failed.connect(
+                lambda app_id, message: self._record_item_failure(
+                    "steam_features", message, next((g for g in games if g.app_id == app_id), None)
+                )
             )
-        )
+        else:
+            worker.item_failed.connect(
+                lambda message, source=source: self._record_combined_failure(source, message)
+            )
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(
@@ -1372,7 +1456,7 @@ class UpdateController(QObject):
             True,
         )
 
-        if source == "metadata" and (
+        if source in {"metadata", "steam_features"} and (
             completed == 1
             or completed % METADATA_UI_REFRESH_INTERVAL == 0
             or completed == total
@@ -1396,7 +1480,7 @@ class UpdateController(QObject):
         processed = sum(self._combined_progress.values())
         failure_count = len(self._failures)
 
-        for source in ("hltb", "metadata", "achievements"):
+        for source in ("hltb", "metadata", "achievements", "steam_features"):
             self.progress_changed.emit(source, 0, 0, False)
 
         self.progress_changed.emit("all", 0, 0, False)
@@ -1413,6 +1497,12 @@ class UpdateController(QObject):
             if not game.hltb_checked and classifier.is_backlog_eligible(game)
         )
         remaining += sum(1 for game in self.games if not game.metadata_checked)
+        remaining += sum(
+            1 for game in self.games
+            if classifier.is_backlog_eligible(game)
+            and not game.steam_features_checked
+            and not game.steam_features_unavailable
+        )
         remaining += sum(
             1
             for game in self.games
@@ -1460,7 +1550,7 @@ class UpdateController(QObject):
             return "busy"
 
         games_by_id = {game.app_id: game for game in self.games}
-        grouped = {"hltb": [], "metadata": [], "achievements": []}
+        grouped = {"hltb": [], "metadata": [], "achievements": [], "steam_features": []}
 
         for failure in self._failures:
             source = failure.get("source")
@@ -1511,6 +1601,14 @@ class UpdateController(QObject):
                 games=grouped["metadata"],
                 updater=update_metadata,
                 action_text="Retrying metadata for",
+            )
+
+        if grouped["steam_features"]:
+            self._start_combined_source(
+                source="steam_features",
+                games=grouped["steam_features"],
+                updater=None,
+                action_text="Retrying Steam Features for",
             )
 
         if grouped["achievements"]:
@@ -1574,4 +1672,5 @@ class UpdateController(QObject):
             "hltb": "HLTB",
             "metadata": "Metadata",
             "achievements": "Achievements",
+            "steam_features": "Steam Features",
         }.get(source, source.title())
