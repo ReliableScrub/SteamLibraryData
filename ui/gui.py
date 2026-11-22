@@ -1,17 +1,24 @@
+import platform
 import sys
+from datetime import datetime
+from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
+import PySide6
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, qVersion
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
@@ -26,10 +33,14 @@ from api.steam_api import (
 from local_install import apply_local_install_state, scan_installed_apps
 from storage.credentials import delete_steam_api_key, set_steam_api_key
 from storage.database import (
+    create_database_backup,
     delete_database,
     get_database_steam_id,
+    inspect_database_file,
+    restore_database_backup,
     set_database_steam_id,
 )
+from storage.paths import DB_FILE
 from storage.image_cache import clear_image_cache
 from storage.settings import (
     get_active_main_tab,
@@ -91,6 +102,38 @@ class LocalInstallScanWorker(QRunnable):
             self.signals.finished.emit()
 
 
+class DatabaseOperationSignals(QObject):
+    succeeded = Signal(object)
+    failed = Signal(str)
+    finished = Signal()
+
+
+class DatabaseOperationWorker(QRunnable):
+    def __init__(self, operation, path, expected_steam_id):
+        super().__init__()
+        self.operation = operation
+        self.path = Path(path)
+        self.expected_steam_id = expected_steam_id
+        self.signals = DatabaseOperationSignals()
+
+    def run(self):
+        try:
+            if self.operation == "backup":
+                result = create_database_backup(destination=self.path)
+            elif self.operation == "restore":
+                result = restore_database_backup(
+                    self.path,
+                    expected_steam_id=self.expected_steam_id,
+                )
+            else:
+                raise ValueError(f"Unknown database operation: {self.operation}")
+            self.signals.succeeded.emit(result)
+        except Exception as error:  # noqa: BLE001
+            self.signals.failed.emit(f"{type(error).__name__}: {error}")
+        finally:
+            self.signals.finished.emit()
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -114,6 +157,11 @@ class MainWindow(QMainWindow):
         self.local_install_state = None
         self.local_install_scan_complete = False
         self.local_install_scan_worker = None
+        self._database_worker = None
+        self._database_progress = None
+        self._database_result = None
+        self._database_error = None
+        self._database_operation_kind = None
         self.update_controller = UpdateController(
             self.games,
             self.steam_api_key,
@@ -353,6 +401,18 @@ class MainWindow(QMainWindow):
         self.recommendations_tab.help_faq_button.clicked.connect(self.show_help_faq)
         self.maintenance_tab.help_faq_button.clicked.connect(self.show_help_faq)
 
+        self.maintenance_tab.open_data_folder_button.clicked.connect(
+            self.open_data_folder
+        )
+        self.maintenance_tab.backup_database_button.clicked.connect(
+            self.backup_database
+        )
+        self.maintenance_tab.restore_database_button.clicked.connect(
+            self.restore_database
+        )
+        self.maintenance_tab.copy_diagnostics_button.clicked.connect(
+            self.copy_diagnostic_info
+        )
         self.maintenance_tab.clear_images_button.clicked.connect(
             self.clear_cached_images
         )
@@ -953,6 +1013,174 @@ class MainWindow(QMainWindow):
 
         self.recommendations_tab.refresh_theme()
 
+    def open_data_folder(self):
+        folder = DB_FILE.parent
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                raise OSError("The system file manager could not open the data folder.")
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Open Data Folder", str(error))
+
+    def copy_diagnostic_info(self):
+        try:
+            db_exists = DB_FILE.is_file()
+            db_size = f"{DB_FILE.stat().st_size / (1024 * 1024):.1f} MiB" if db_exists else "N/A"
+            checked_features = sum(bool(getattr(game, "steam_features_checked", False)) for game in self.games)
+            lines = [
+                "SteamLibraryData diagnostics",
+                f"OS: {platform.platform()}",
+                f"Python: {platform.python_version()}",
+                f"PySide6: {PySide6.__version__}",
+                f"Qt: {qVersion()}",
+                f"Loaded library entries: {len(self.games)}",
+                f"Steam Features checked: {checked_features}",
+                f"Local database exists: {db_exists}",
+                f"Local database size: {db_size}",
+                f"Data update running: {self.update_controller.is_running()}",
+                f"Recommendation rebuild running: {self.recommendations_tab.recommendation_build_running()}",
+                "SteamID64, API keys, and filesystem paths are intentionally omitted.",
+            ]
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError("The system clipboard is unavailable.")
+            clipboard.setText("\n".join(lines))
+            QMessageBox.information(self, "Copy Diagnostic Info", "Non-secret diagnostic information copied to the clipboard.")
+        except (OSError, RuntimeError) as error:
+            QMessageBox.warning(self, "Copy Diagnostic Info", str(error))
+
+    def _database_operation_blocked(self):
+        if self._database_worker is not None:
+            reason = "A backup or restore operation is already running."
+        elif self.update_controller.is_running() or self.recommendations_tab.recommendation_build_running():
+            reason = "Finish or cancel the current update or recommendation build first."
+        elif self.local_install_scan_worker is not None:
+            reason = "The local installation scan is still running."
+        elif self.library_tab._selected_refresh_controller.is_running() or self.library_tab._manual_hltb_busy:
+            reason = "A selected-game data operation is still running."
+        elif QThreadPool.globalInstance().activeThreadCount() > 0:
+            reason = "Other background tasks are still active. Try again after they finish."
+        else:
+            return False
+        QMessageBox.information(self, "Database Operation Unavailable", reason)
+        return True
+
+    def backup_database(self):
+        if self._database_operation_blocked():
+            return
+        if not DB_FILE.is_file():
+            QMessageBox.information(self, "Back Up Database", "No local database exists yet.")
+            return
+
+        backup_dir = DB_FILE.parent / "backups"
+        try:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            QMessageBox.warning(self, "Back Up Database", str(error))
+            return
+
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        suggested = backup_dir / f"steam_backlog_backup_{timestamp}.db"
+        filename, _filter = QFileDialog.getSaveFileName(
+            self, "Back Up SteamLibraryData", str(suggested), "SQLite databases (*.db)"
+        )
+        if not filename:
+            return
+        destination = Path(filename)
+        if not destination.suffix:
+            destination = destination.with_suffix(".db")
+        self._start_database_operation("backup", destination)
+
+    def restore_database(self):
+        if self._database_operation_blocked():
+            return
+        source_name, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Restore SteamLibraryData Database",
+            str(DB_FILE.parent / "backups"),
+            "SQLite databases (*.db);;All files (*)",
+        )
+        if not source_name:
+            return
+
+        source = Path(source_name)
+        try:
+            if source.resolve() == DB_FILE.resolve():
+                raise ValueError("Select a database backup, not the active database.")
+            info = inspect_database_file(source)
+            if self.steam_id is None or str(info["steam_id"]) != str(self.steam_id):
+                raise ValueError("The selected backup does not belong to the configured Steam account.")
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Invalid Database Backup", str(error))
+            return
+
+        choice = QMessageBox.question(
+            self,
+            "Confirm Database Restore",
+            f"Restore this backup ({info['game_count']:,} games)?\n\n"
+            "This will replace the current database. A safety backup of your "
+            "current database will be created automatically. The application "
+            "will close after a successful restore; reopen it to load the restored data.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        self._start_database_operation("restore", source)
+
+    def _start_database_operation(self, operation, path):
+        if self._database_operation_blocked():
+            return
+        self._database_operation_kind = operation
+        self._database_result = None
+        self._database_error = None
+        self._database_worker = DatabaseOperationWorker(operation, path, self.steam_id)
+        self._database_worker.signals.succeeded.connect(self._database_operation_succeeded)
+        self._database_worker.signals.failed.connect(self._database_operation_failed)
+        self._database_worker.signals.finished.connect(self._database_operation_finished)
+
+        label = "Backing up database..." if operation == "backup" else "Restoring database..."
+        self._database_progress = QProgressDialog(label, "", 0, 0, self)
+        self._database_progress.setWindowTitle("SteamLibraryData")
+        self._database_progress.setCancelButton(None)
+        self._database_progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self._database_progress.setMinimumDuration(0)
+        self._database_progress.setAutoClose(False)
+        self.maintenance_tab.set_database_operation_busy(True)
+        self._database_progress.show()
+        QThreadPool.globalInstance().start(self._database_worker)
+
+    def _database_operation_succeeded(self, result):
+        self._database_result = result
+
+    def _database_operation_failed(self, message):
+        self._database_error = message
+
+    def _database_operation_finished(self):
+        operation = self._database_operation_kind
+        result = self._database_result
+        error = self._database_error
+        self._database_worker = None
+        self._database_operation_kind = None
+        self._database_result = None
+        self._database_error = None
+        if self._database_progress is not None:
+            self._database_progress.close()
+            self._database_progress.deleteLater()
+            self._database_progress = None
+        self.maintenance_tab.set_database_operation_busy(False)
+
+        if error:
+            QMessageBox.warning(self, "Database Operation Failed", error)
+        elif operation == "backup":
+            QMessageBox.information(self, "Database Backup Created", f"Database backed up to:\n{result}")
+        elif operation == "restore":
+            location = f"\nSafety backup: {result}" if result is not None else ""
+            QMessageBox.information(
+                self, "Database Restored", "Restore completed successfully. The application will now close." + location
+            )
+            QApplication.quit()
+
     def clear_cached_images(self):
         clear_image_cache()
 
@@ -995,6 +1223,10 @@ class MainWindow(QMainWindow):
             self.start_startup_refresh()
 
     def closeEvent(self, event):
+        if self._database_worker is not None:
+            event.ignore()
+            return
+
         if self.update_controller.is_running():
             if not self.close_after_updates_stop:
                 self.close_after_updates_stop = True
