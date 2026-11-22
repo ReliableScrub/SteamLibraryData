@@ -9,10 +9,8 @@ from game_updates import (
     update_metadata,
 )
 from storage.database import (
-    delete_games_not_in,
-    save_game,
-    save_library_fields,
     save_steam_classifications,
+    sync_steam_library,
 )
 from workers import (
     AchievementUpdateWorker,
@@ -176,53 +174,43 @@ class SteamLibraryRefreshController(QObject):
 
     def _process_results(self, steam_games):
         if self._existing_games is None:
-            self.failed.emit(
-                "Steam library refresh completed without an active library."
-            )
-
+            self.failed.emit("Steam library refresh completed without an active library.")
             return
 
         try:
+            steam_games = list(steam_games)
             existing_by_app_id = {game.app_id: game for game in self._existing_games}
             incoming_app_ids = {game.app_id for game in steam_games}
-            existing_app_ids = set(existing_by_app_id)
-            data_changed = incoming_app_ids != existing_app_ids
-
+            data_changed = incoming_app_ids != set(existing_by_app_id)
             merged_games = []
+            pending_changes = []
 
             for steam_game in steam_games:
                 existing_game = existing_by_app_id.get(steam_game.app_id)
-
                 if existing_game is None:
-                    data_changed = True
-                    game = steam_game
-                    save_game(game)
-                    merged_games.append(game)
+                    merged_games.append(steam_game)
                     continue
 
                 changed = (
                     existing_game.name != steam_game.name
                     or existing_game.playtime_minutes != steam_game.playtime_minutes
-                    or existing_game.playtime_2weeks_minutes
-                    != steam_game.playtime_2weeks_minutes
-                    or existing_game.last_played_timestamp
-                    != steam_game.last_played_timestamp
+                    or existing_game.playtime_2weeks_minutes != steam_game.playtime_2weeks_minutes
+                    or existing_game.last_played_timestamp != steam_game.last_played_timestamp
                 )
-
-                existing_game.name = steam_game.name
-                existing_game.playtime_minutes = steam_game.playtime_minutes
-                existing_game.playtime_2weeks_minutes = (
-                    steam_game.playtime_2weeks_minutes
-                )
-                existing_game.last_played_timestamp = steam_game.last_played_timestamp
-
                 if changed:
                     data_changed = True
-                    save_library_fields(existing_game)
-
+                    pending_changes.append((existing_game, steam_game))
                 merged_games.append(existing_game)
 
-            delete_games_not_in(game.app_id for game in merged_games)
+            # No in-memory Game object changes until all SQLite writes commit.
+            sync_steam_library(steam_games)
+
+            for existing_game, steam_game in pending_changes:
+                existing_game.name = steam_game.name
+                existing_game.playtime_minutes = steam_game.playtime_minutes
+                existing_game.playtime_2weeks_minutes = steam_game.playtime_2weeks_minutes
+                existing_game.last_played_timestamp = steam_game.last_played_timestamp
+
             self.last_data_changed = data_changed
 
         except Exception as error:  # noqa: BLE001
@@ -230,7 +218,6 @@ class SteamLibraryRefreshController(QObject):
                 f"Could not save the refreshed Steam library. "
                 f"{type(error).__name__}: {error}"
             )
-
             return
 
         self.succeeded.emit(merged_games)
@@ -1553,6 +1540,8 @@ class UpdateController(QObject):
         grouped = {"hltb": [], "metadata": [], "achievements": [], "steam_features": []}
 
         for failure in self._failures:
+            if not isinstance(failure, dict):
+                continue
             source = failure.get("source")
             app_id = failure.get("app_id")
 

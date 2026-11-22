@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from recommendations.data import RecommendationGameData
-from storage import database
+from storage import database, settings
 
 
 @pytest.fixture(scope="session")
@@ -23,6 +23,8 @@ def qapp():
 def temporary_database(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     monkeypatch.setattr(database, "DB_FILE", test_db)
+    monkeypatch.setattr(database, "BACKUP_DIRECTORY", tmp_path / "backups")
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
     database.initialize_database()
     return test_db
 

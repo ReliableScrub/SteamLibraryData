@@ -20,11 +20,12 @@ STORE_PAGE_SIZE = 50_000
 STORE_REQUEST_TIMEOUT = 30
 STORE_MAX_ATTEMPTS = 3
 STEAM_API_VALIDATION_TIMEOUT = 10
+
+
 STEAM_STORE_DETAILS_URL = "https://store.steampowered.com/api/appdetails"
+
 STEAM_STORE_DETAILS_TIMEOUT = 20
 
-# Store feature category IDs are distinct from SteamSpy community tags.
-# Keep IDs as the canonical persisted representation; labels are for display.
 STEAM_FEATURE_CATEGORIES = {
     1: "Multi-player",
     2: "Single-player",
@@ -183,7 +184,6 @@ def parse_store_feature_ids(payload, app_id):
             ids.add(category_id)
     return ids
 
-
 def get_store_feature_ids(app_id, session=None):
     """Fetch public Steam Store feature categories (no Steam Web API key).
 
@@ -217,6 +217,14 @@ def get_store_feature_ids(app_id, session=None):
     return parse_store_feature_ids(payload, app_id)
 
 
+def _require_steam_nonnegative_int(value, field, app_id):
+    if type(value) is not int or value < 0:
+        raise SteamResponseError(
+            f"Steam returned invalid {field} for AppID {app_id}: {value!r}"
+        )
+    return value
+
+
 def get_owned_games(steam_id: str, steam_api_key: str) -> list[Game]:
     url = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
 
@@ -238,31 +246,48 @@ def get_owned_games(steam_id: str, steam_api_key: str) -> list[Game]:
     if not isinstance(response_data, dict):
         raise SteamResponseError("Steam returned an unexpected library response.")
 
-    games = response_data.get("games", [])
+    game_count = response_data.get("game_count")
+    if type(game_count) is not int or game_count < 0:
+        raise SteamResponseError(
+            "Steam returned an incomplete library response. Check your Game details privacy setting."
+        )
 
-    if not isinstance(games, list):
-        raise SteamResponseError("Steam returned an unexpected owned-games list.")
+    games = response_data.get("games")
+    if games is None and game_count == 0:
+        games = []
+
+    if not isinstance(games, list) or len(games) != game_count:
+        raise SteamResponseError(
+            "Steam returned an incomplete owned-games list; the existing library was not changed."
+        )
 
     game_list = []
 
     for game_data in games:
         if not isinstance(game_data, dict):
-            continue
+            raise SteamResponseError("Steam returned an invalid game entry in the owned-games list.")
 
         app_id = game_data.get("appid")
         name = game_data.get("name")
 
-        if not isinstance(app_id, int) or not isinstance(name, str):
-            continue
+        if type(app_id) is not int or app_id <= 0:
+            raise SteamResponseError(f"Steam returned an invalid AppID: {app_id!r}")
+        if not isinstance(name, str) or not name.strip():
+            raise SteamResponseError(f"Steam returned an invalid game name for AppID {app_id}")
 
         game = Game(
             app_id=app_id,
             name=name,
-            playtime_minutes=game_data.get("playtime_forever", 0),
-            playtime_2weeks_minutes=game_data.get("playtime_2weeks", 0),
-            last_played_timestamp=game_data.get("rtime_last_played", 0),
+            playtime_minutes=_require_steam_nonnegative_int(
+                game_data.get("playtime_forever", 0), "playtime_forever", app_id
+            ),
+            playtime_2weeks_minutes=_require_steam_nonnegative_int(
+                game_data.get("playtime_2weeks", 0), "playtime_2weeks", app_id
+            ),
+            last_played_timestamp=_require_steam_nonnegative_int(
+                game_data.get("rtime_last_played", 0), "rtime_last_played", app_id
+            ),
         )
-
         game_list.append(game)
 
     return game_list

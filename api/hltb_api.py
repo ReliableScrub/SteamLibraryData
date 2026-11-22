@@ -1,3 +1,4 @@
+import logging
 import random
 import re
 import threading
@@ -8,6 +9,8 @@ from howlongtobeatpy import SearchModifiers
 
 from api.hltb_client import HLTB_CLIENT
 from api.hltb_page import fetch_hltb_detail_payload, get_hltb_detail_steam_app_id
+
+LOGGER = logging.getLogger(__name__)
 
 HLTB_STATS_LOCK = threading.Lock()
 HLTB_CACHE_LOCK = threading.Lock()
@@ -49,6 +52,25 @@ class HLTBError(RuntimeError):
 
 class HLTBUnavailableError(HLTBError):
     pass
+
+
+class HLTBCancelled(HLTBError):
+    pass
+
+
+def _check_hltb_cancel(cancel_requested):
+    if cancel_requested is not None and cancel_requested():
+        raise HLTBCancelled("HLTB update cancelled.")
+
+
+def _cancellable_delay(delay, cancel_requested):
+    deadline = time.monotonic() + delay
+    while True:
+        _check_hltb_cancel(cancel_requested)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.25, remaining))
 
 
 def reset_hltb_stats():
@@ -103,24 +125,23 @@ def print_hltb_stats():
     average_search_time = stats["search_seconds"] / searches if searches else 0
     average_detail_time = stats["detail_seconds"] / details if details else 0
 
-    print()
-    print("HLTB performance:")
-    print(f"  Games attempted: {games}")
-    print(f"  Search requests: {searches}")
-    print(f"  Detail requests: {details}")
-    print(f"  Retries: {retries}")
-    print(f"  Query cache hits: {query_cache_hits}")
-    print(f"  Title cache hits: {title_cache_hits}")
-    print(f"  Steam ID cache hits: {steam_cache_hits}")
-    print(f"  Detail cache hits: {detail_cache_hits}")
-    print(f"  Auth refreshes: {transport_stats['auth_refreshes']}")
-    print(f"  Auth retries: {transport_stats['auth_retries']}")
-    print(f"  Search POSTs: {transport_stats['search_posts']}")
-    print(f"  Transport failures: {transport_stats['request_failures']}")
-    print(f"  Searches/game: {average_searches:.2f}")
-    print(f"  Details/game: {average_details:.2f}")
-    print(f"  Average search request: {average_search_time:.2f}s")
-    print(f"  Average detail request: {average_detail_time:.2f}s")
+    LOGGER.info("HLTB performance:")
+    LOGGER.info(f"  Games attempted: {games}")
+    LOGGER.info(f"  Search requests: {searches}")
+    LOGGER.info(f"  Detail requests: {details}")
+    LOGGER.info(f"  Retries: {retries}")
+    LOGGER.info(f"  Query cache hits: {query_cache_hits}")
+    LOGGER.info(f"  Title cache hits: {title_cache_hits}")
+    LOGGER.info(f"  Steam ID cache hits: {steam_cache_hits}")
+    LOGGER.info(f"  Detail cache hits: {detail_cache_hits}")
+    LOGGER.info(f"  Auth refreshes: {transport_stats['auth_refreshes']}")
+    LOGGER.info(f"  Auth retries: {transport_stats['auth_retries']}")
+    LOGGER.info(f"  Search POSTs: {transport_stats['search_posts']}")
+    LOGGER.info(f"  Transport failures: {transport_stats['request_failures']}")
+    LOGGER.info(f"  Searches/game: {average_searches:.2f}")
+    LOGGER.info(f"  Details/game: {average_details:.2f}")
+    LOGGER.info(f"  Average search request: {average_search_time:.2f}s")
+    LOGGER.info(f"  Average detail request: {average_detail_time:.2f}s")
 
     search_posts = transport_stats["search_posts"]
 
@@ -128,12 +149,12 @@ def print_hltb_stats():
         transport_stats["search_post_seconds"] / search_posts if search_posts else 0
     )
 
-    print(f"  Average search POST: {average_search_post_time:.2f}s")
-    print(f"  Auth refresh time: {transport_stats['auth_refresh_seconds']:.1f}s")
-    print(f"  Total search POST time: {transport_stats['search_post_seconds']:.1f}s")
-    print(f"  Total search time: {stats['search_seconds']:.1f}s")
-    print(f"  Total detail time: {stats['detail_seconds']:.1f}s")
-    print(f"  Total game processing time: {stats['game_seconds']:.1f}s")
+    LOGGER.info(f"  Average search POST: {average_search_post_time:.2f}s")
+    LOGGER.info(f"  Auth refresh time: {transport_stats['auth_refresh_seconds']:.1f}s")
+    LOGGER.info(f"  Total search POST time: {transport_stats['search_post_seconds']:.1f}s")
+    LOGGER.info(f"  Total search time: {stats['search_seconds']:.1f}s")
+    LOGGER.info(f"  Total detail time: {stats['detail_seconds']:.1f}s")
+    LOGGER.info(f"  Total game processing time: {stats['game_seconds']:.1f}s")
 
 
 # These are known separate/tutorial/multiplayer components rather than the
@@ -1256,7 +1277,10 @@ def search_hltb(
     query,
     game_name,
     use_cache=True,
+    cancel_requested=None,
 ):
+    _check_hltb_cancel(cancel_requested)
+
     if use_cache:
         with HLTB_CACHE_LOCK:
             cached_results = HLTB_QUERY_CACHE.get(
@@ -1278,6 +1302,7 @@ def search_hltb(
         1,
         max_attempts + 1,
     ):
+        _check_hltb_cancel(cancel_requested)
         request_start = time.perf_counter()
 
         results = HLTB_CLIENT.search(
@@ -1285,6 +1310,7 @@ def search_hltb(
             SearchModifiers.NONE,
             similarity_case_sensitive=False,
         )
+        _check_hltb_cancel(cancel_requested)
 
         request_seconds = time.perf_counter() - request_start
 
@@ -1305,9 +1331,8 @@ def search_hltb(
 
         delay = 5 * (2 ** (attempt - 1)) + random.uniform(0, 2)
 
-        print(f"HLTB request failed for {query}. Retrying in {delay:.1f}s...")
-
-        time.sleep(delay)
+        LOGGER.warning("HLTB request failed for %s. Retrying in %.1fs...", query, delay)
+        _cancellable_delay(delay, cancel_requested)
 
     raise HLTBUnavailableError(
         "HowLongToBeat could not be reached after "
@@ -1447,7 +1472,7 @@ def unique_direct_steam_app_id_candidate(
 
     candidate = next(iter(unique.values()))
 
-    print(
+    LOGGER.info(
         f"HLTB direct Steam App ID match: "
         f"{candidate['game_name']} "
         f"[Steam App ID: {steam_app_id}]"
@@ -1644,7 +1669,7 @@ def print_candidates(
 ):
     candidate_names = [result.game_name for result in results[:LOG_CANDIDATE_LIMIT]]
 
-    print(f"{prefix} for {query}: {candidate_names}")
+    LOGGER.info(f"{prefix} for {query}: {candidate_names}")
 
 
 def sort_review_candidates(
@@ -1662,6 +1687,7 @@ def find_steam_verified_candidate(
     candidates,
     steam_app_id,
     checked_hltb_ids=None,
+    cancel_requested=None,
 ):
     if checked_hltb_ids is None:
         checked_hltb_ids = set()
@@ -1676,6 +1702,7 @@ def find_steam_verified_candidate(
         return None
 
     for candidate in candidates:
+        _check_hltb_cancel(cancel_requested)
         hltb_game_id = candidate.get("game_id")
 
         if hltb_game_id is None:
@@ -1701,6 +1728,7 @@ def find_steam_verified_candidate(
         detail_start = time.perf_counter()
 
         candidate_steam_app_id = get_hltb_detail_steam_app_id(hltb_game_id)
+        _check_hltb_cancel(cancel_requested)
 
         detail_seconds = time.perf_counter() - detail_start
 
@@ -1718,7 +1746,7 @@ def find_steam_verified_candidate(
         )
 
         if candidate_steam_app_id == steam_app_id:
-            print(
+            LOGGER.info(
                 f"HLTB Steam App ID match: "
                 f"{candidate['game_name']} "
                 f"[Steam App ID: {steam_app_id}]"
@@ -1733,7 +1761,9 @@ def discover_hltb_candidates(
     game_name,
     steam_app_id,
     use_cache=True,
+    cancel_requested=None,
 ):
+    _check_hltb_cancel(cancel_requested)
     identity_queries = build_hltb_queries(game_name)
 
     if use_cache:
@@ -1758,6 +1788,7 @@ def discover_hltb_candidates(
     # Conservative identity-preserving queries. A unique direct Steam AppID
     # result is strongest; otherwise exact normalized title equality is allowed.
     for query in identity_queries:
+        _check_hltb_cancel(cancel_requested)
         searched_queries.add(query)
         attempted_queries.append(query)
 
@@ -1765,6 +1796,7 @@ def discover_hltb_candidates(
             query,
             game_name,
             use_cache=use_cache,
+            cancel_requested=cancel_requested,
         )
 
         if not results:
@@ -1815,6 +1847,7 @@ def discover_hltb_candidates(
     # subtitle or storefront words, so title equality with the discovery query
     # itself is NOT proof of identity.
     for query in build_review_queries(game_name):
+        _check_hltb_cancel(cancel_requested)
         if query in searched_queries:
             continue
 
@@ -1825,6 +1858,7 @@ def discover_hltb_candidates(
             query,
             game_name,
             use_cache=use_cache,
+            cancel_requested=cancel_requested,
         )
 
         if not results:
@@ -1871,7 +1905,7 @@ def discover_hltb_candidates(
     if len(discovery_direct_matches) == 1:
         candidate = next(iter(discovery_direct_matches.values()))
 
-        print(
+        LOGGER.info(
             f"HLTB direct Steam App ID match: "
             f"{candidate['game_name']} "
             f"[Steam App ID: {steam_app_id}]"
@@ -1899,6 +1933,7 @@ def discover_hltb_candidates(
         steam_match = find_steam_verified_candidate(
             verification_candidates,
             steam_app_id,
+            cancel_requested=cancel_requested,
         )
 
         if steam_match is not None:
@@ -2072,8 +2107,9 @@ def get_hltb_data(
         reset_hltb_cache()
 
     try:
+        _check_hltb_cancel(cancel_requested)
         if is_friends_pass_title(game_name):
-            print(f"HLTB skipped Friend's Pass app: {game_name}")
+            LOGGER.info(f"HLTB skipped Friend's Pass app: {game_name}")
 
             return {
                 "status": "no_match",
@@ -2082,7 +2118,7 @@ def get_hltb_data(
             }
 
         if is_non_main_hltb_title(game_name):
-            print(f"HLTB skipped non-main Steam app: {game_name}")
+            LOGGER.info(f"HLTB skipped non-main Steam app: {game_name}")
 
             return {
                 "status": "no_match",
@@ -2094,7 +2130,9 @@ def get_hltb_data(
             game_name,
             steam_app_id,
             use_cache=not force_refresh,
+            cancel_requested=cancel_requested,
         )
+        _check_hltb_cancel(cancel_requested)
 
         match = discovery["match"]
 
@@ -2109,11 +2147,11 @@ def get_hltb_data(
         if candidates:
             candidate_names = [candidate["game_name"] for candidate in candidates]
 
-            print(f"HLTB needs review: {game_name}")
+            LOGGER.info(f"HLTB needs review: {game_name}")
 
-            print(f"  Queries tried: {attempted_queries}")
+            LOGGER.info(f"  Queries tried: {attempted_queries}")
 
-            print(f"  Candidates: {candidate_names}")
+            LOGGER.info(f"  Candidates: {candidate_names}")
 
             return {
                 "status": "review",
@@ -2122,9 +2160,9 @@ def get_hltb_data(
             }
 
         # Nothing usable was found at all.
-        print(f"HLTB no usable match: {game_name}")
+        LOGGER.info(f"HLTB no usable match: {game_name}")
 
-        print(f"  Queries tried: {attempted_queries}")
+        LOGGER.info(f"  Queries tried: {attempted_queries}")
 
         return {
             "status": "no_match",
@@ -2141,7 +2179,7 @@ def get_hltb_data(
             games_attempted = HLTB_STATS["games_attempted"]
 
         if game_seconds >= 5:
-            print(f"HLTB slow game: {game_name} ({game_seconds:.1f}s)")
+            LOGGER.info(f"HLTB slow game: {game_name} ({game_seconds:.1f}s)")
 
         if games_attempted % 100 == 0:
             print_hltb_stats()

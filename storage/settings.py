@@ -1,8 +1,11 @@
 import json
+import logging
 import os
 import time
 
 from storage.paths import SETTINGS_FILE
+
+LOGGER = logging.getLogger(__name__)
 
 VALID_APPEARANCES = {"System", "Light", "Dark"}
 VALID_MAIN_TABS = {"Library", "Recommendations", "Maintenance", "Contact"}
@@ -17,7 +20,11 @@ def _preserve_invalid_settings_file():
     preserved = SETTINGS_FILE.with_name(
         f"{SETTINGS_FILE.stem}.invalid-{timestamp}-{suffix}{SETTINGS_FILE.suffix}"
     )
-    os.replace(SETTINGS_FILE, preserved)
+    try:
+        os.replace(SETTINGS_FILE, preserved)
+    except OSError:
+        LOGGER.exception("Unable to preserve invalid settings file: %s", SETTINGS_FILE)
+        return None
     return preserved
 
 

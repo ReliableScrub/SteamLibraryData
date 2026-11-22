@@ -1,3 +1,4 @@
+import logging
 import platform
 import sys
 from datetime import datetime
@@ -45,8 +46,12 @@ from storage.image_cache import clear_image_cache
 from storage.settings import (
     get_active_main_tab,
     get_appearance,
+    get_startup_refresh_library,
+    get_startup_update_missing_data,
     set_active_main_tab,
     set_appearance,
+    set_startup_refresh_library,
+    set_startup_update_missing_data,
 )
 from storage.settings import (
     get_steam_id as get_saved_steam_id,
@@ -65,6 +70,7 @@ OFFICIAL_REPOSITORY_URL = "https://github.com/ReliableScrub/SteamLibraryData"
 DISCUSSIONS_URL = f"{OFFICIAL_REPOSITORY_URL}/discussions"
 ISSUES_URL = f"{OFFICIAL_REPOSITORY_URL}/issues/new"
 BUY_ME_A_COFFEE_URL = "https://www.buymeacoffee.com/ReliableScrub"
+LOGGER = logging.getLogger(__name__)
 
 
 def open_external_url(url):
@@ -94,6 +100,7 @@ class LocalInstallScanWorker(QRunnable):
         try:
             scan_result = scan_installed_apps()
         except Exception:  # noqa: BLE001
+            LOGGER.exception("Local installation scan failed")
             scan_result = None
 
         try:
@@ -109,11 +116,12 @@ class DatabaseOperationSignals(QObject):
 
 
 class DatabaseOperationWorker(QRunnable):
-    def __init__(self, operation, path, expected_steam_id):
+    def __init__(self, operation, path, expected_steam_id, new_steam_id=None):
         super().__init__()
         self.operation = operation
-        self.path = Path(path)
+        self.path = Path(path) if path is not None else None
         self.expected_steam_id = expected_steam_id
+        self.new_steam_id = new_steam_id
         self.signals = DatabaseOperationSignals()
 
     def run(self):
@@ -125,10 +133,39 @@ class DatabaseOperationWorker(QRunnable):
                     self.path,
                     expected_steam_id=self.expected_steam_id,
                 )
+            elif self.operation == "reset":
+                # Never delete the database before the safety backup succeeds.
+                result = create_database_backup(prefix="pre_reset") if DB_FILE.is_file() else None
+                delete_database()
+                try:
+                    clear_image_cache()
+                except OSError:
+                    LOGGER.exception("Database reset completed, but clearing the image cache failed")
+            elif self.operation == "switch_account":
+                if not self.new_steam_id:
+                    raise ValueError("The replacement SteamID64 is missing.")
+                if not DB_FILE.is_file() or str(get_database_steam_id()) != str(self.expected_steam_id):
+                    raise ValueError("The database no longer matches the current Steam account.")
+
+                result = create_database_backup(prefix="pre_account_switch")
+                try:
+                    delete_database()
+                    save_steam_id(self.new_steam_id)
+                except Exception as error:
+                    # Attempt recovery; always retain the safety backup.
+                    try:
+                        restore_database_backup(result, expected_steam_id=self.expected_steam_id)
+                    except Exception as recovery_error:
+                        raise RuntimeError(
+                            "Account switching failed, and database recovery also failed. "
+                            f"Preserved backup: {result}. Recovery error: {recovery_error}"
+                        ) from error
+                    raise
             else:
                 raise ValueError(f"Unknown database operation: {self.operation}")
             self.signals.succeeded.emit(result)
         except Exception as error:  # noqa: BLE001
+            LOGGER.exception("Database %s operation failed", self.operation)
             self.signals.failed.emit(f"{type(error).__name__}: {error}")
         finally:
             self.signals.finished.emit()
@@ -153,6 +190,8 @@ class MainWindow(QMainWindow):
         self.system_style_name = system_style_name
         self.system_palette = system_palette
         self.appearance = get_appearance()
+        self.startup_refresh_library = get_startup_refresh_library()
+        self.startup_update_missing_data = get_startup_update_missing_data()
         self.close_after_updates_stop = False
         self.local_install_state = None
         self.local_install_scan_complete = False
@@ -162,6 +201,7 @@ class MainWindow(QMainWindow):
         self._database_result = None
         self._database_error = None
         self._database_operation_kind = None
+        self._pending_steam_id = None
         self.update_controller = UpdateController(
             self.games,
             self.steam_api_key,
@@ -324,6 +364,8 @@ class MainWindow(QMainWindow):
             bool(self.steam_api_key),
             self.appearance,
             self,
+            startup_refresh_library=self.startup_refresh_library,
+            startup_update_missing_data=self.startup_update_missing_data,
         )
 
         self.contact_tab = self._create_contact_tab()
@@ -422,6 +464,12 @@ class MainWindow(QMainWindow):
         self.maintenance_tab.appearance_combo.currentTextChanged.connect(
             self.change_appearance
         )
+        self.maintenance_tab.startup_refresh_library_checkbox.toggled.connect(
+            self.change_startup_refresh_library
+        )
+        self.maintenance_tab.startup_update_missing_data_checkbox.toggled.connect(
+            self.change_startup_update_missing_data
+        )
 
     def _bind_update_controller(self):
         self.update_controller.status_changed.connect(self.maintenance_tab.set_status)
@@ -446,7 +494,7 @@ class MainWindow(QMainWindow):
             self.maintenance_tab.set_failures
         )
 
-        self.update_controller.item_failed.connect(print)
+        self.update_controller.item_failed.connect(LOGGER.warning)
 
     def _update_busy_state(self, busy):
         self.recommendations_tab.set_update_busy(busy)
@@ -529,10 +577,11 @@ class MainWindow(QMainWindow):
             "\n"
             "STARTUP UPDATES\n"
             "\n"
-            "On launch, SteamLibraryData refreshes the Steam library and then "
-            "automatically checks any missing classification, HLTB, Genre / Tags, "
-            "achievements, and Steam Features. Existing completed data is not re-downloaded just "
-            "because the app started. Long updates can be cancelled from Maintenance.\n"
+            "Choose whether to refresh the Steam library and/or check missing "
+            "classification, HLTB, Genre / Tags, achievements, and Steam Features "
+            "automatically on startup in Maintenance > Application. Both options "
+            "can be disabled. Completed data is not re-downloaded simply because "
+            "the app started. Long updates can be cancelled from Maintenance.\n"
             "\n"
             "HOWLONGTOBEAT\n"
             "\n"
@@ -577,8 +626,13 @@ class MainWindow(QMainWindow):
         grouped = {}
 
         for failure in failures:
-            source = failure.get("source", "update")
-            grouped.setdefault(source, []).append(failure.get("message", ""))
+            if isinstance(failure, dict):
+                source = str(failure.get("source") or "update")
+                message = str(failure.get("message") or "No error details provided.")
+            else:
+                source = "update"
+                message = str(failure) if failure is not None else "Unknown update failure."
+            grouped.setdefault(source, []).append(message)
 
         lines = []
 
@@ -642,10 +696,17 @@ class MainWindow(QMainWindow):
         self.update_controller.start_library_refresh(self.steam_id)
 
     def start_startup_refresh(self):
-        result = self.update_controller.start_startup_refresh(self.steam_id)
+        if self.startup_refresh_library:
+            result = self.update_controller.start_startup_refresh(
+                self.steam_id, update_missing=self.startup_update_missing_data
+            )
+        elif self.startup_update_missing_data:
+            result = self.update_controller.start_startup_missing_data(self.steam_id)
+        else:
+            return
 
         if result not in {"started", "nothing"}:
-            print(f"Startup refresh did not start: {result}")
+            LOGGER.warning("Startup updates did not start: %s", result)
 
     def start_steam_classification(self):
         result = self.update_controller.start_classification()
@@ -798,6 +859,8 @@ class MainWindow(QMainWindow):
         return self.steam_id
 
     def change_steam_id(self):
+        if self._database_operation_blocked():
+            return
         current_steam_id = self.steam_id
 
         steam_id, accepted = QInputDialog.getText(
@@ -878,8 +941,9 @@ class MainWindow(QMainWindow):
                 "Switching accounts requires deleting the current local "
                 "database so library data from the two accounts is not "
                 "mixed.\n\n"
-                "Your image cache will be kept.\n\n"
-                "Switch accounts and reset the local database?",
+                "Your image cache will be kept, and the old account's database "
+                "will be backed up before removal.\n\n"
+                "Back up the current database and switch accounts?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -887,19 +951,7 @@ class MainWindow(QMainWindow):
             if result != QMessageBox.StandardButton.Yes:
                 return
 
-            delete_database()
-            save_steam_id(steam_id)
-
-            QMessageBox.information(
-                self,
-                "Steam Account Changed",
-                "The SteamID64 has been changed and the old account's "
-                "local database has been removed.\n\n"
-                "The application will now close. On the next launch you "
-                "can import the new Steam library.",
-            )
-
-            QApplication.quit()
+            self._start_database_operation("switch_account", None, new_steam_id=steam_id)
             return
 
         try:
@@ -994,6 +1046,30 @@ class MainWindow(QMainWindow):
         )
 
         QApplication.quit()
+
+    def change_startup_refresh_library(self, enabled):
+        try:
+            set_startup_refresh_library(enabled)
+        except OSError as error:
+            checkbox = self.maintenance_tab.startup_refresh_library_checkbox
+            checkbox.blockSignals(True)
+            checkbox.setChecked(self.startup_refresh_library)
+            checkbox.blockSignals(False)
+            QMessageBox.warning(self, "Startup Preferences", f"Could not save preference: {error}")
+            return
+        self.startup_refresh_library = bool(enabled)
+
+    def change_startup_update_missing_data(self, enabled):
+        try:
+            set_startup_update_missing_data(enabled)
+        except OSError as error:
+            checkbox = self.maintenance_tab.startup_update_missing_data_checkbox
+            checkbox.blockSignals(True)
+            checkbox.setChecked(self.startup_update_missing_data)
+            checkbox.blockSignals(False)
+            QMessageBox.warning(self, "Startup Preferences", f"Could not save preference: {error}")
+            return
+        self.startup_update_missing_data = bool(enabled)
 
     def change_appearance(self, appearance):
         self.appearance = appearance
@@ -1128,18 +1204,26 @@ class MainWindow(QMainWindow):
             return
         self._start_database_operation("restore", source)
 
-    def _start_database_operation(self, operation, path):
+    def _start_database_operation(self, operation, path, new_steam_id=None):
         if self._database_operation_blocked():
             return
+        self._pending_steam_id = new_steam_id if operation == "switch_account" else None
         self._database_operation_kind = operation
         self._database_result = None
         self._database_error = None
-        self._database_worker = DatabaseOperationWorker(operation, path, self.steam_id)
+        self._database_worker = DatabaseOperationWorker(
+            operation, path, self.steam_id, new_steam_id=new_steam_id
+        )
         self._database_worker.signals.succeeded.connect(self._database_operation_succeeded)
         self._database_worker.signals.failed.connect(self._database_operation_failed)
         self._database_worker.signals.finished.connect(self._database_operation_finished)
 
-        label = "Backing up database..." if operation == "backup" else "Restoring database..."
+        label = {
+            "backup": "Backing up database...",
+            "restore": "Restoring database...",
+            "reset": "Backing up and resetting database...",
+            "switch_account": "Backing up database and switching Steam accounts...",
+        }[operation]
         self._database_progress = QProgressDialog(label, "", 0, 0, self)
         self._database_progress.setWindowTitle("SteamLibraryData")
         self._database_progress.setCancelButton(None)
@@ -1160,6 +1244,8 @@ class MainWindow(QMainWindow):
         operation = self._database_operation_kind
         result = self._database_result
         error = self._database_error
+        pending_steam_id = self._pending_steam_id
+        self._pending_steam_id = None
         self._database_worker = None
         self._database_operation_kind = None
         self._database_result = None
@@ -1180,6 +1266,23 @@ class MainWindow(QMainWindow):
                 self, "Database Restored", "Restore completed successfully. The application will now close." + location
             )
             QApplication.quit()
+        elif operation == "reset":
+            location = f"\nSafety backup: {result}" if result is not None else ""
+            QMessageBox.information(
+                self, "Database Reset", "Local database reset successfully. The application will now close." + location
+            )
+            QApplication.quit()
+        elif operation == "switch_account":
+            self.steam_id = pending_steam_id
+            location = f"\nSafety backup: {result}" if result is not None else ""
+            QMessageBox.information(
+                self,
+                "Steam Account Changed",
+                "The former Steam account's database was backed up before removal. "
+                "The application will now close; reopen it to import the new account's library."
+                + location,
+            )
+            QApplication.quit()
 
     def clear_cached_images(self):
         clear_image_cache()
@@ -1191,26 +1294,22 @@ class MainWindow(QMainWindow):
         )
 
     def reset_database(self):
+        if self._database_operation_blocked():
+            return
+
         result = QMessageBox.question(
             self,
             "Reset Local Database",
-            "Delete all locally collected Steam, HLTB, SteamSpy, "
-            "achievement, and cached image data?",
+            "Reset the local SteamLibraryData database and clear cached images?\n\n"
+            "A safety backup of the current database will be created before "
+            "anything is deleted. If backup creation fails, the reset will be aborted.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-
         if result != QMessageBox.StandardButton.Yes:
             return
 
-        clear_image_cache()
-        delete_database()
-
-        QMessageBox.information(
-            self,
-            "Database Reset",
-            "Local data has been deleted. The application will now close.",
-        )
-
-        QApplication.quit()
+        self._start_database_operation("reset", None)
 
     def first_run_setup(self):
         result = QMessageBox.question(
@@ -1220,7 +1319,10 @@ class MainWindow(QMainWindow):
         )
 
         if result == QMessageBox.StandardButton.Yes:
-            self.start_startup_refresh()
+            # Explicit first-run import is independent of the automatic refresh preference.
+            self.update_controller.start_startup_refresh(
+                self.steam_id, update_missing=self.startup_update_missing_data
+            )
 
     def closeEvent(self, event):
         if self._database_worker is not None:

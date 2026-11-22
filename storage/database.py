@@ -150,6 +150,67 @@ def initialize_database():
         reset_empty_hltb_checks()
 
 
+def sync_steam_library(steam_games):
+    """Atomically reconcile Steam-owned fields without overwriting local enrichment.
+
+    Validates the incoming list before starting any database writes. A nonempty
+    existing library will not be erased by a suspiciously empty API response.
+    """
+    steam_games = list(steam_games)
+    incoming_ids = set()
+    rows = []
+
+    for game in steam_games:
+        app_id = game.app_id
+        if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
+            raise ValueError(f"Invalid Steam AppID: {app_id!r}")
+        if app_id in incoming_ids:
+            raise ValueError(f"Duplicate Steam AppID in refresh: {app_id}")
+        if not isinstance(game.name, str) or not game.name.strip():
+            raise ValueError(f"Invalid Steam game name for AppID {app_id}")
+        for field in ("playtime_minutes", "playtime_2weeks_minutes", "last_played_timestamp"):
+            value = getattr(game, field)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"Invalid {field} for Steam AppID {app_id}: {value!r}")
+        incoming_ids.add(app_id)
+        rows.append((
+            app_id, game.name, game.playtime_minutes,
+            game.playtime_2weeks_minutes, game.last_played_timestamp,
+        ))
+
+    with get_connection() as connection:
+        existing_ids = {row[0] for row in connection.execute("SELECT app_id FROM games")}
+        if existing_ids and not incoming_ids:
+            raise ValueError(
+                "Steam returned an empty library. The existing local library was preserved "
+                "to prevent accidental deletion; verify Steam account/privacy settings."
+            )
+
+        connection.executemany(
+            """
+            INSERT INTO games (
+                app_id, name, playtime_minutes, playtime_2weeks_minutes, last_played_timestamp
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(app_id) DO UPDATE SET
+                name = excluded.name,
+                playtime_minutes = excluded.playtime_minutes,
+                playtime_2weeks_minutes = excluded.playtime_2weeks_minutes,
+                last_played_timestamp = excluded.last_played_timestamp
+            WHERE
+                games.name IS NOT excluded.name
+                OR games.playtime_minutes IS NOT excluded.playtime_minutes
+                OR games.playtime_2weeks_minutes IS NOT excluded.playtime_2weeks_minutes
+                OR games.last_played_timestamp IS NOT excluded.last_played_timestamp
+            """,
+            rows,
+        )
+        removed_ids = existing_ids - incoming_ids
+        connection.executemany(
+            "DELETE FROM games WHERE app_id = ?",
+            ((app_id,) for app_id in removed_ids),
+        )
+
+
 def save_game(game):
     with get_connection() as connection:
         connection.execute(

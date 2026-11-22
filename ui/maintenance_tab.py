@@ -632,12 +632,14 @@ class MaintenanceTab(QWidget):
         bar.setValue(completed)
 
     def set_failures(self, failures):
+        failures = list(failures or ())
         count = len(failures)
         available = count > 0
         retryable_count = sum(
             1
             for failure in failures
-            if failure.get("source") in {"hltb", "metadata", "achievements", "steam_features"}
+            if isinstance(failure, dict)
+            and failure.get("source") in {"hltb", "metadata", "achievements", "steam_features"}
             and failure.get("app_id") is not None
         )
 
