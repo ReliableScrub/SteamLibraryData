@@ -25,20 +25,21 @@ DARK_COLORS = {
     "danger_bg": "#472a2e",
     "danger_hover": "#603238",
     "warning": "#e2b968",
+    "link": "#7dbfec",
 }
 
 LIGHT_COLORS = {
-    "window": "#d6dde4",
-    "surface": "#eef2f5",
-    "surface_alt": "#e1e7ec",
-    "surface_hover": "#d2e1eb",
-    "input": "#f8fafb",
-    "border": "#a9b6c1",
-    "border_strong": "#7d92a4",
+    "window": "#cbd5de",
+    "surface": "#e3e9ee",
+    "surface_alt": "#d9e2e9",
+    "surface_hover": "#cbd9e3",
+    "input": "#eaf0f4",
+    "border": "#a5b3bf",
+    "border_strong": "#70899b",
     "text": "#1b2731",
-    "muted": "#596a78",
+    "muted": "#526574",
     "accent": "#1976b9",
-    "accent_hover": "#278fd0",
+    "accent_hover": "#176b9e",
     "accent_pressed": "#125d91",
     "accent_soft": "#cbdfea",
     "selection": "#b8d9ec",
@@ -51,6 +52,7 @@ LIGHT_COLORS = {
     "danger_bg": "#ecd5d8",
     "danger_hover": "#e1bec2",
     "warning": "#87600f",
+    "link": "#155f98",
 }
 
 
@@ -621,6 +623,8 @@ def _make_palette(colors):
     palette.setColor(QPalette.ColorRole.Highlight, QColor(colors["accent"]))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(colors["muted"]))
+    palette.setColor(QPalette.ColorRole.Link, QColor(colors["link"]))
+    palette.setColor(QPalette.ColorRole.LinkVisited, QColor(colors["link"]))
     return palette
 
 

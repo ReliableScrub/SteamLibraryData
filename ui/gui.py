@@ -212,6 +212,11 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1000, 650)
         self.start_maximized = restore_window_state(self)
         self._create_tabs()
+        self._recommendations_dirty = self.recommendations_tab.recommendation_state is None
+        self._auto_rebuild_timer = QTimer(self)
+        self._auto_rebuild_timer.setSingleShot(True)
+        self._auto_rebuild_timer.setInterval(900)
+        self._auto_rebuild_timer.timeout.connect(self._try_auto_rebuild_recommendations)
         self._restore_main_tab()
         self._apply_interaction_cursors()
         self._create_shortcuts()
@@ -225,6 +230,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.first_run_setup)
         else:
             QTimer.singleShot(0, self.start_startup_refresh)
+        QTimer.singleShot(0, self._queue_auto_rebuild_recommendations)
 
     def _apply_interaction_cursors(self):
         for button in self.findChildren(QPushButton):
@@ -261,6 +267,33 @@ class MainWindow(QMainWindow):
             return
 
         set_active_main_tab(self.tabs.tabText(index))
+        if self.tabs.widget(index) is self.recommendations_tab:
+            self._queue_auto_rebuild_recommendations()
+
+    def _mark_recommendations_dirty(self):
+        self._recommendations_dirty = True
+        self._queue_auto_rebuild_recommendations()
+
+    def _queue_auto_rebuild_recommendations(self):
+        if (self._recommendations_dirty
+                and self.tabs.currentWidget() is self.recommendations_tab):
+            self._auto_rebuild_timer.start()
+
+    def _try_auto_rebuild_recommendations(self):
+        if not self._recommendations_dirty or self.tabs.currentWidget() is not self.recommendations_tab:
+            return
+        if (self.update_controller.is_running()
+                or self.recommendations_tab.recommendation_build_running()
+                or self._database_worker is not None):
+            return
+        if not any(
+            self.recommendations_tab.genre_tag_filter.is_backlog_eligible(game)
+            and game.effective_status() == "Backlog"
+            and (game.genres or game.tags)
+            for game in self.games
+        ):
+            return
+        self.recommendations_tab.rebuild_recommendations()
 
     def _create_contact_tab(self):
         tab = QWidget()
@@ -384,6 +417,7 @@ class MainWindow(QMainWindow):
     def _bind_tabs(self):
         self.tabs.currentChanged.connect(self._main_tab_changed)
         self.library_tab.data_changed.connect(self._library_data_changed)
+        self.update_controller.data_changed.connect(self._mark_recommendations_dirty)
         self.recommendations_tab.build_busy_changed.connect(
             self._recommendation_busy_changed
         )
@@ -501,9 +535,17 @@ class MainWindow(QMainWindow):
         self.maintenance_tab.set_busy(
             busy or self.recommendations_tab.recommendation_build_running()
         )
+        if not busy:
+            self._queue_auto_rebuild_recommendations()
 
     def _recommendation_busy_changed(self, busy):
         self.maintenance_tab.set_busy(busy or self.update_controller.is_running())
+        if busy:
+            # A manual or automatic build consumes the pending changes.
+            # Changes made during that build mark the state dirty again.
+            self._recommendations_dirty = False
+        else:
+            self._queue_auto_rebuild_recommendations()
 
     def _start_local_install_scan(self):
         if self.local_install_scan_worker is not None:
@@ -691,11 +733,16 @@ class MainWindow(QMainWindow):
     def _library_data_changed(self):
         self.update_controller.refresh_statuses()
         self.recommendations_tab.refresh()
+        self._mark_recommendations_dirty()
 
     def start_library_refresh(self):
         self.update_controller.start_library_refresh(self.steam_id)
 
     def start_startup_refresh(self):
+        LOGGER.info(
+            "Startup preferences: refresh_library=%s, update_missing_data=%s",
+            self.startup_refresh_library, self.startup_update_missing_data,
+        )
         if self.startup_refresh_library:
             result = self.update_controller.start_startup_refresh(
                 self.steam_id, update_missing=self.startup_update_missing_data

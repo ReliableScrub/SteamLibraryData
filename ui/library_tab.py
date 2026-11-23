@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -96,6 +97,14 @@ LIBRARY_DISPLAY_PRESETS = {
     },
 }
 DEFAULT_LIBRARY_DISPLAY_SIZE = "Normal"
+
+# Display-only grouping. The Steam category IDs and saved filter values remain unchanged.
+STEAM_FEATURE_GROUPS = (
+    ("Play Modes & Multiplayer", (1, 2, 9, 36, 37, 38, 39, 47, 48, 49)),
+    ("Controller & Remote Play", (18, 28, 41, 42, 43, 44, 59)),
+    ("Steam Services & QoL", (22, 23)),
+    ("Community & Creation", (30,)),
+)
 
 DEFAULT_LIBRARY_COLUMN_WIDTHS = (
     320,  # Game
@@ -564,15 +573,35 @@ class LibraryTab(QWidget):
         self.steam_features_panel = QFrame()
         features_grid = QGridLayout(self.steam_features_panel)
         features_grid.setContentsMargins(12, 6, 12, 8)
-        features_grid.setHorizontalSpacing(20)
+        features_grid.setHorizontalSpacing(12)
         features_grid.setVerticalSpacing(8)
-        for index, (category_id, name) in enumerate(sorted(STEAM_FEATURE_CATEGORIES.items(), key=lambda item: item[1].casefold())):
-            checkbox = QCheckBox(name)
-            checkbox.toggled.connect(lambda checked, feature_id=category_id: self._steam_feature_toggled(feature_id, checked))
-            features_grid.addWidget(checkbox, index // 3, index % 3)
-            self._steam_feature_checkboxes[category_id] = checkbox
-        for column in range(3):
-            features_grid.setColumnStretch(column, 1)
+
+        feature_groups = list(STEAM_FEATURE_GROUPS)
+        grouped_ids = {feature_id for _, ids in feature_groups for feature_id in ids}
+        ungrouped_ids = tuple(sorted(set(STEAM_FEATURE_CATEGORIES) - grouped_ids))
+        if ungrouped_ids:
+            feature_groups.append(("Other Features", ungrouped_ids))
+
+        for group_index, (group_title, category_ids) in enumerate(feature_groups):
+            group_box = QGroupBox(group_title)
+            group_layout = QGridLayout(group_box)
+            group_layout.setHorizontalSpacing(12)
+            group_layout.setVerticalSpacing(5)
+            visible_ids = sorted(
+                (feature_id for feature_id in category_ids if feature_id in STEAM_FEATURE_CATEGORIES),
+                key=lambda feature_id: STEAM_FEATURE_CATEGORIES[feature_id].casefold(),
+            )
+            for index, category_id in enumerate(visible_ids):
+                checkbox = QCheckBox(STEAM_FEATURE_CATEGORIES[category_id])
+                checkbox.toggled.connect(
+                    lambda checked, feature_id=category_id: self._steam_feature_toggled(feature_id, checked)
+                )
+                group_layout.addWidget(checkbox, index // 2, index % 2)
+                self._steam_feature_checkboxes[category_id] = checkbox
+            features_grid.addWidget(group_box, group_index // 2, group_index % 2)
+
+        features_grid.setColumnStretch(0, 1)
+        features_grid.setColumnStretch(1, 1)
         self.steam_features_panel.setVisible(False)
 
         self.data_completeness_filter = QComboBox()

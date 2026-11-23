@@ -438,13 +438,19 @@ class RecommendationsTab(QWidget):
         title_row.addWidget(self.help_faq_button)
         root_layout.addLayout(title_row)
 
-        filter_row = QHBoxLayout()
+        filter_frame = QFrame()
+        filter_frame.setProperty("card", True)
+        filter_layout = QVBoxLayout(filter_frame)
+        filter_layout.setContentsMargins(10, 9, 10, 9)
+        filter_layout.setSpacing(7)
 
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(7)
         filter_row.addWidget(QLabel("Type:"))
         filter_row.addWidget(self.type_filter)
         filter_row.addWidget(QLabel("Install:"))
         filter_row.addWidget(self.install_filter)
-        filter_row.addWidget(self.genre_tag_filter)
+        filter_row.addSpacing(10)
         filter_row.addWidget(QLabel("HLTB Metric:"))
         filter_row.addWidget(self.hltb_metric_filter)
         filter_row.addWidget(QLabel("HLTB Hours:"))
@@ -454,7 +460,9 @@ class RecommendationsTab(QWidget):
         filter_row.addWidget(self.clear_filters_button)
         filter_row.addStretch()
 
-        root_layout.addLayout(filter_row)
+        filter_layout.addLayout(filter_row)
+        filter_layout.addWidget(self.genre_tag_filter)
+        root_layout.addWidget(filter_frame)
 
         root_layout.addWidget(
             self.mode_tabs,

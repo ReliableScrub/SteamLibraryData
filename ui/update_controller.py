@@ -1,7 +1,7 @@
 import time
 from functools import partial
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from game_classification import GameClassifier
 from game_updates import (
@@ -746,7 +746,42 @@ class UpdateController(QObject):
         if self.is_running():
             return "busy"
 
-        return self.start_all_missing(steam_id)
+        result = self.start_all_missing(steam_id)
+        if result == "nothing":
+            self.status_changed.emit("all", "Startup: All eligible records already checked")
+        elif result not in {"started", "nothing"}:
+            self.status_changed.emit("all", f"Startup missing data did not start: {result}")
+        return result
+
+    def _continue_startup_updates(self, steam_id, attempt=0):
+        # Run after the library QThread has completely finished. Starting the
+        # follow-up synchronously from its finished handler can be rejected as busy.
+        if self.is_running():
+            if attempt < 8:
+                QTimer.singleShot(250, lambda: self._continue_startup_updates(steam_id, attempt + 1))
+            else:
+                self.status_changed.emit("all", "Startup missing data skipped: another update is running")
+            return
+
+        self.status_changed.emit("all", "Startup: Checking for missing data...")
+        result = self.start_all_missing(steam_id)
+        if result == "started":
+            return
+        if result == "busy" and attempt < 8:
+            QTimer.singleShot(250, lambda: self._continue_startup_updates(steam_id, attempt + 1))
+            return
+        if result == "nothing":
+            self.status_changed.emit("all", "Startup: All eligible records already checked")
+            # Recent achievement playtime can change even after all initial
+            # enrichment sources have been checked.
+            recent_result = self.start_recent_achievement_refresh(steam_id)
+            if recent_result == "started":
+                self.status_changed.emit("all", "Startup: Refreshing recent achievements...")
+            elif recent_result not in {"nothing", "started"}:
+                self.status_changed.emit("all", f"Recent achievements did not start: {recent_result}")
+            return
+
+        self.status_changed.emit("all", f"Startup missing data did not start: {result}")
 
     def _library_succeeded(self, merged_games):
         self._library_refresh_succeeded = True
@@ -794,15 +829,8 @@ class UpdateController(QObject):
             and not was_cancelled
             and library_succeeded
         ):
-            result = self.start_all_missing(startup_steam_id)
-
-            if result == "started":
-                return
-
-            result = self.start_recent_achievement_refresh(startup_steam_id)
-
-            if result == "started":
-                return
+            self.status_changed.emit("all", "Startup: Library refreshed; checking missing data next...")
+            QTimer.singleShot(0, lambda: self._continue_startup_updates(startup_steam_id))
 
         self.busy_changed.emit(self.is_running())
 
