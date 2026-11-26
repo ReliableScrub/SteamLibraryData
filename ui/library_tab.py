@@ -50,7 +50,6 @@ from game_updates import (
     update_hltb,
     update_metadata,
 )
-from recommendations.baseline import PUBLIC_RECEPTION_MIN_REVIEWS
 from storage.database import (
     clear_game_rating,
     get_game_rating,
@@ -64,6 +63,13 @@ from storage.settings import (
     get_library_view_settings,
     set_library_view_settings,
 )
+from ui.game_display import (
+    description_text,
+    public_reception_text,
+    reception_badge,
+    status_badge_tone,
+)
+from ui.library_filtering import LibraryFilterState, filter_library_games, matches_library_type
 from ui.game_table_model import GameTableModel
 from ui.genre_tag_filter import GenreTagFilterWidget
 from ui.semantic_widgets import BadgeLabel, SectionHeading, SelectAllDoubleSpinBox
@@ -583,7 +589,7 @@ class LibraryTab(QWidget):
             feature_groups.append(("Other Features", ungrouped_ids))
 
         for group_index, (group_title, category_ids) in enumerate(feature_groups):
-            group_box = QGroupBox(group_title)
+            group_box = QGroupBox(group_title.replace("&", "&&"))
             group_layout = QGridLayout(group_box)
             group_layout.setHorizontalSpacing(12)
             group_layout.setVerticalSpacing(5)
@@ -1174,48 +1180,29 @@ class LibraryTab(QWidget):
         return self.game_classifier.display_steam_type(game)
 
     def _matches_type_filter(self, game, selected_type):
-        if selected_type == "All Types":
-            return True
+        return matches_library_type(game, selected_type, self.game_classifier)
 
-        raw_type = getattr(game, "steam_type", "unknown") or "unknown"
-        inferred_type = self.game_classifier.inferred_steam_type(game)
-
-        if selected_type == "Game":
-            return inferred_type == "game"
-
-        if selected_type == "Bonus Content":
-            return inferred_type == "bonus"
-
-        if selected_type == "Test / Beta":
-            return raw_type != "unknown" and inferred_type == "test"
-
-        if selected_type == "Unknown (Test / Beta)":
-            return raw_type == "unknown" and inferred_type == "test"
-
-        if selected_type == "Unknown (Game)":
-            return raw_type == "unknown" and inferred_type == "game"
-
-        if selected_type == "Software":
-            return inferred_type == "software"
-
-        if selected_type == "Unknown (Software)":
-            return raw_type == "unknown" and inferred_type == "software"
-
-        if selected_type == "Unknown":
-            return raw_type == "unknown" and inferred_type == "unknown"
-
-        type_values = {
-            "DLC": "dlc",
-            "Video": "video",
-            "Hardware": "hardware",
-        }
-
-        wanted_type = type_values.get(selected_type)
-
-        if wanted_type is None:
-            return False
-
-        return raw_type == wanted_type
+    def _filter_state(self):
+        return LibraryFilterState(
+            search=self.search_box.text().strip().lower(),
+            status=self.status_filter.currentText(),
+            hide_completed=self.hide_completed_button.isChecked(),
+            steam_type=self.type_filter.currentText(),
+            install_state=self.install_filter.currentText(),
+            hltb_metric=self.hltb_metric_filter.currentText(),
+            hltb_min=self.hltb_min_filter.value(),
+            hltb_max=self.hltb_max_filter.value(),
+            genre_active=self.genre_tag_filter.has_active_filters(),
+            rating=self.rating_filter.currentText(),
+            achievement_mode=self.achievement_filter.currentText(),
+            achievement_percent=self.achievement_percent_filter.value(),
+            achievement_remaining=self.achievement_remaining_filter.value(),
+            playtime_hltb_mode=self.playtime_hltb_filter.currentText(),
+            playtime_hltb_percent=self.playtime_hltb_percent_filter.value(),
+            last_played_mode=self.last_played_filter.currentText(),
+            completeness_mode=self.data_completeness_filter.currentText(),
+            steam_features=frozenset(self._selected_steam_features),
+        )
 
     def _selected_batch_games(self, source, games):
         games = list(games)
@@ -1745,17 +1732,11 @@ class LibraryTab(QWidget):
                     "expanded": self.advanced_toggle_button.isChecked(),
                     "achievement_mode": self.achievement_filter.currentText(),
                     "achievement_percent": self.achievement_percent_filter.value(),
-                    "achievement_remaining": (
-                        self.achievement_remaining_filter.value()
-                    ),
+                    "achievement_remaining": (self.achievement_remaining_filter.value()),
                     "playtime_hltb_mode": self.playtime_hltb_filter.currentText(),
-                    "playtime_hltb_percent": (
-                        self.playtime_hltb_percent_filter.value()
-                    ),
+                    "playtime_hltb_percent": (self.playtime_hltb_percent_filter.value()),
                     "last_played_mode": self.last_played_filter.currentText(),
-                    "data_completeness_mode": (
-                        self.data_completeness_filter.currentText()
-                    ),
+                    "data_completeness_mode": (self.data_completeness_filter.currentText()),
                     "steam_features": sorted(self._selected_steam_features),
                 },
                 "sort_column": self.header_sort_column,
@@ -2480,152 +2461,19 @@ class LibraryTab(QWidget):
         self._save_library_view()
 
     def _matches_achievement_filter(self, game):
-        mode = self.achievement_filter.currentText()
-
-        if mode == "Any":
-            return True
-
-        if not game.achievements_checked:
-            return False
-
-        total = game.achievement_total
-        unlocked = game.achievements_unlocked
-
-        if total is None or unlocked is None:
-            return False
-
-        if mode == "Has achievements":
-            return total > 0
-
-        if mode == "No achievements":
-            return total == 0
-
-        if mode == "100% unlocked":
-            return total > 0 and unlocked >= total
-
-        if mode == "At least % unlocked":
-            if total <= 0:
-                return False
-
-            percent = (unlocked / total) * 100
-            return percent >= self.achievement_percent_filter.value()
-
-        if mode == "Remaining at most":
-            if total <= 0 or unlocked >= total:
-                return False
-
-            remaining = total - unlocked
-            return remaining <= self.achievement_remaining_filter.value()
-
-        return True
+        return self._filter_state().matches_achievement(game)
 
     def _matches_playtime_hltb_filter(self, game):
-        mode = self.playtime_hltb_filter.currentText()
-
-        if mode == "Any":
-            return True
-
-        playtime_hours = (game.playtime_minutes or 0) / 60
-
-        if mode == "At least Main Story":
-            target = game.hltb_main
-
-        elif mode == "At least Main + Extra":
-            target = game.hltb_main_extra
-
-        elif mode == "At least Completionist":
-            target = game.hltb_completionist
-
-        elif mode == "Custom % of Completionist":
-            completionist = game.hltb_completionist
-
-            if completionist is None or completionist <= 0:
-                return False
-
-            target = completionist * (self.playtime_hltb_percent_filter.value() / 100)
-
-        else:
-            return True
-
-        if target is None or target <= 0:
-            return False
-
-        return playtime_hours >= target
+        return self._filter_state().matches_playtime_hltb(game)
 
     def _matches_last_played_filter(self, game, now):
-        mode = self.last_played_filter.currentText()
-
-        if mode == "Any":
-            return True
-
-        timestamp = game.last_played_timestamp or 0
-
-        if mode == "Never":
-            return timestamp <= 0
-
-        if timestamp <= 0:
-            return False
-
-        day = 24 * 60 * 60
-
-        if mode == "Within 30 days":
-            return timestamp >= now - (30 * day)
-
-        if mode == "Within 90 days":
-            return timestamp >= now - (90 * day)
-
-        if mode == "Within 1 year":
-            return timestamp >= now - (365 * day)
-
-        if mode == "More than 1 year ago":
-            return timestamp < now - (365 * day)
-
-        return True
+        return self._filter_state().matches_last_played(game, now)
 
     def _matches_data_completeness_filter(self, game):
-        mode = self.data_completeness_filter.currentText()
-
-        if mode == "Any":
-            return True
-
-        all_checked = (
-            game.hltb_checked and game.metadata_checked and game.achievements_checked
-        )
-
-        if mode == "All enrichment checked":
-            return all_checked
-
-        if mode == "Missing any enrichment":
-            return not all_checked
-
-        if mode == "Missing HLTB":
-            return not game.hltb_checked
-
-        if mode == "Missing Genre / Tags":
-            return not game.metadata_checked
-
-        if mode == "Missing Achievements":
-            return not game.achievements_checked
-
-        if mode == "Missing Steam Features":
-            return not game.steam_features_checked and not game.steam_features_unavailable
-
-        if mode == "Steam Features Unavailable":
-            return game.steam_features_unavailable
-
-        return True
+        return self._filter_state().matches_completeness(game)
 
     def _matches_advanced_filters(self, game, now):
-        return (
-            self._matches_achievement_filter(game)
-            and self._matches_playtime_hltb_filter(game)
-            and self._matches_last_played_filter(game, now)
-            and self._matches_data_completeness_filter(game)
-            and (not self._selected_steam_features or (
-                game.steam_features_checked
-                and self._selected_steam_features.issubset(game.steam_feature_ids)
-            ))
-        )
+        return self._filter_state().matches_advanced(game, now)
 
     def hltb_min_changed(self, min_hours):
         max_hours = self.hltb_max_filter.value()
@@ -2645,145 +2493,28 @@ class LibraryTab(QWidget):
         self.apply_filters()
         self._save_library_view()
 
+
     def apply_filters(self):
-        selected_app_id = (
-            self.selected_game.app_id if self.selected_game is not None else None
+        selected_app_id = self.selected_game.app_id if self.selected_game is not None else None
+        state = self._filter_state()
+
+        self.game_table_model.set_hltb_metric(state.hltb_metric)
+
+        ratings = load_game_ratings() if state.rating != "All Ratings" else None
+        filtered_games = filter_library_games(
+            self.games,
+            state,
+            self.game_classifier,
+            self.genre_tag_filter.matches_game,
+            ratings=ratings,
+            now=time.time(),
         )
-        filtered_games = self.games
 
-        selected_hltb_metric = self.hltb_metric_filter.currentText()
-
-        self.game_table_model.set_hltb_metric(selected_hltb_metric)
-
-        selected_status = self.status_filter.currentText()
-        selected_type = self.type_filter.currentText()
-        min_hours = self.hltb_min_filter.value()
-        max_hours = self.hltb_max_filter.value()
-
-        # 1. STATUS FILTER
-        if selected_status == "Backlog":
-            filtered_games = [
-                game
-                for game in filtered_games
-                if game.effective_status() == "Backlog"
-                and self.game_classifier.is_backlog_eligible(game)
-            ]
-
-        elif selected_status != "All":
-            filtered_games = [
-                game
-                for game in filtered_games
-                if game.effective_status() == selected_status
-            ]
-
-        if self.hide_completed_button.isChecked() and selected_status != "Completed":
-            filtered_games = [
-                game
-                for game in filtered_games
-                if game.effective_status() != "Completed"
-            ]
-
-        selected_install_state = self.install_filter.currentText()
-
-        if selected_install_state == "Installed":
-            filtered_games = [
-                game for game in filtered_games if game.installed is True
-            ]
-        elif selected_install_state == "Not Installed":
-            filtered_games = [
-                game for game in filtered_games if game.installed is False
-            ]
-
-        # 2. STEAM TYPE FILTER
-        if selected_type == "Backlog Eligible":
-            filtered_games = [
-                game
-                for game in filtered_games
-                if self.game_classifier.is_backlog_eligible(game)
-            ]
-
-        elif selected_type != "All Types":
-            filtered_games = [
-                game
-                for game in filtered_games
-                if self._matches_type_filter(
-                    game,
-                    selected_type,
-                )
-            ]
-
-        # 3. HLTB LENGTH FILTER
-        if min_hours > 0 or max_hours > 0:
-            ranged_games = []
-
-            for game in filtered_games:
-                hltb_time = self.current_hltb_time(game)
-
-                if hltb_time is None:
-                    continue
-
-                if min_hours > 0 and hltb_time < min_hours:
-                    continue
-
-                if max_hours > 0 and hltb_time > max_hours:
-                    continue
-
-                ranged_games.append(game)
-
-            filtered_games = ranged_games
-
-        # 4. GENRE / TAG FILTER
-        if self.genre_tag_filter.has_active_filters():
-            filtered_games = [
-                game
-                for game in filtered_games
-                if self.genre_tag_filter.matches_game(game)
-            ]
-        # 5. RATING FILTER
-        selected_rating = self.rating_filter.currentText()
-
-        if selected_rating != "All Ratings":
-            ratings = load_game_ratings()
-
-            if selected_rating == "Unrated":
-                filtered_games = [
-                    game for game in filtered_games if game.app_id not in ratings
-                ]
-
-            else:
-                rating_value = len(selected_rating)
-
-                filtered_games = [
-                    game
-                    for game in filtered_games
-                    if ratings.get(game.app_id) == rating_value
-                ]
-
-        # 6. ADVANCED FILTERS
-        now = time.time()
-
-        filtered_games = [
-            game for game in filtered_games if self._matches_advanced_filters(game, now)
-        ]
-
-        # 7. SEARCH
-        search_text = self.search_box.text().strip().lower()
-
-        if search_text:
-            filtered_games = [
-                game for game in filtered_games if search_text in game.name.lower()
-            ]
-
-        # 8. SORT
         if self.header_sort_column is not None:
             filtered_games = self.sort_games_by_column(filtered_games)
         else:
-            filtered_games = sorted(
-                filtered_games,
-                key=lambda game: game.name.lower(),
-            )
+            filtered_games = sorted(filtered_games, key=lambda game: game.name.lower())
 
-        # 9. PUSH RESULT INTO TABLE
         self.filtered_games = filtered_games
         self.game_table_model.set_games(filtered_games)
         self._update_filter_summary()
@@ -2807,65 +2538,19 @@ class LibraryTab(QWidget):
 
     @staticmethod
     def _status_tone(status):
-        tones = {
-            "Backlog": "accent",
-            "Playing": "accent",
-            "Completed": "positive",
-            "On Hold": "warning",
-            "Dropped": "danger",
-            "Inactive": "neutral",
-        }
-
-        return tones.get(status, "neutral")
+        return status_badge_tone(status)
 
     @staticmethod
     def _reception_badge(game):
-        positive = game.steamspy_positive
-        negative = game.steamspy_negative
-
-        if positive is None or negative is None:
-            return "RECEPTION UNKNOWN", "neutral"
-
-        total = positive + negative
-
-        if total == 0:
-            return "NO REVIEWS", "neutral"
-
-        percent = positive / total * 100
-
-        if total < PUBLIC_RECEPTION_MIN_REVIEWS:
-            tone = "warning"
-        elif percent >= 80:
-            tone = "positive"
-        elif percent >= 60:
-            tone = "accent"
-        elif percent >= 45:
-            tone = "warning"
-        else:
-            tone = "danger"
-
-        return f"{percent:.0f}% POSITIVE", tone
+        return reception_badge(game)
 
     @staticmethod
     def _public_reception_text(game):
-        positive = game.steamspy_positive
-        negative = game.steamspy_negative
+        return public_reception_text(game)
 
-        if positive is None or negative is None:
-            return "Not fetched"
-
-        total = positive + negative
-
-        if total == 0:
-            return "No reviews"
-
-        percent = positive / total * 100
-        text = f"{percent:.0f}% positive ({total:,} reviews)"
-
-        if total < PUBLIC_RECEPTION_MIN_REVIEWS:
-            text += " - Too few reviews to affect recommendations"
-
-        return text
+    @staticmethod
+    def _description_text(game):
+        return description_text(game)
 
     @staticmethod
     def _refresh_age_text(timestamp):

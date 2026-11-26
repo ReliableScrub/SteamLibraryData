@@ -37,13 +37,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from recommendations.baseline import PUBLIC_RECEPTION_MIN_REVIEWS
 from recommendations.persistence import (
     load_recommendation_state,
     load_saved_recommendations,
 )
 from recommendations.similar import SimilarGameIndex
 from storage.image_cache import get_cached_image_path, get_game_image
+from ui.game_display import (
+    description_text,
+    public_reception_text,
+    reception_badge,
+    status_badge_tone,
+)
+from ui.library_filtering import matches_hltb_range, matches_install_state
 from ui.genre_tag_filter import GenreTagFilterWidget
 from ui.semantic_widgets import BadgeLabel, SectionHeading, StatTile
 from ui.store_description_loader import StoreDescriptionWorker
@@ -399,24 +405,7 @@ class RecommendationsTab(QWidget):
 
     @staticmethod
     def _public_reception_text(game):
-        positive = game.steamspy_positive
-        negative = game.steamspy_negative
-
-        if positive is None or negative is None:
-            return "Not fetched"
-
-        total = positive + negative
-
-        if total == 0:
-            return "No reviews"
-
-        percent = positive / total * 100
-        text = f"{percent:.0f}% positive ({total:,} reviews)"
-
-        if total < PUBLIC_RECEPTION_MIN_REVIEWS:
-            text += " - Too few reviews to affect recommendations"
-
-        return text
+        return public_reception_text(game)
 
     @staticmethod
     def _similarity_match_label(_score):
@@ -994,54 +983,27 @@ class RecommendationsTab(QWidget):
         else:
             self._filters_changed()
 
-    def _game_passes_filters(
-        self,
-        game,
-    ):
+    def _game_passes_filters(self, game):
         selected_type = self.type_filter.currentText()
 
         if (
             selected_type != "All Types"
-            and not self.genre_tag_filter.matches_type_filter(
-                game,
-                selected_type,
-            )
+            and not self.genre_tag_filter.matches_type_filter(game, selected_type)
         ):
             return False
 
-        install_state = self.install_filter.currentText()
-
-        if install_state == "Installed" and game.installed is not True:
+        if not matches_install_state(game, self.install_filter.currentText()):
             return False
 
-        if install_state == "Not Installed" and game.installed is not False:
+        if self.genre_tag_filter.has_active_filters() and not self.genre_tag_filter.matches_game(game):
             return False
 
-        if (
-            self.genre_tag_filter.has_active_filters()
-            and not self.genre_tag_filter.matches_game(game)
-        ):
-            return False
-
-        min_hours = self.hltb_min_filter.value()
-
-        max_hours = self.hltb_max_filter.value()
-
-        if min_hours > 0 or max_hours > 0:
-            metric = self.hltb_metric_filter.currentText()
-
-            hltb_time = game.hltb_time(metric)
-
-            if hltb_time is None:
-                return False
-
-            if min_hours > 0 and hltb_time < min_hours:
-                return False
-
-            if max_hours > 0 and hltb_time > max_hours:
-                return False
-
-        return True
+        return matches_hltb_range(
+            game,
+            self.hltb_metric_filter.currentText(),
+            self.hltb_min_filter.value(),
+            self.hltb_max_filter.value(),
+        )
 
     def _has_active_filters(self):
         return (
@@ -1364,56 +1326,15 @@ class RecommendationsTab(QWidget):
 
     @staticmethod
     def _description_text(game):
-        description = game.steam_short_description
-
-        if description is None:
-            return "Loading Steam description..."
-
-        if not description:
-            return "No Steam description is available."
-
-        return description
+        return description_text(game)
 
     @staticmethod
     def _status_badge_tone(status):
-        tones = {
-            "Backlog": "accent",
-            "Playing": "accent",
-            "Completed": "positive",
-            "On Hold": "warning",
-            "Dropped": "danger",
-            "Inactive": "neutral",
-        }
-
-        return tones.get(status, "neutral")
+        return status_badge_tone(status)
 
     @staticmethod
     def _reception_badge(game):
-        positive = game.steamspy_positive
-        negative = game.steamspy_negative
-
-        if positive is None or negative is None:
-            return "RECEPTION UNKNOWN", "neutral"
-
-        total = positive + negative
-
-        if total == 0:
-            return "NO REVIEWS", "neutral"
-
-        percent = positive / total * 100
-
-        if total < PUBLIC_RECEPTION_MIN_REVIEWS:
-            tone = "warning"
-        elif percent >= 80:
-            tone = "positive"
-        elif percent >= 60:
-            tone = "accent"
-        elif percent >= 45:
-            tone = "warning"
-        else:
-            tone = "danger"
-
-        return f"{percent:.0f}% POSITIVE", tone
+        return reception_badge(game)
 
     def _update_stat_tiles(self, tiles, game):
         playtime_hours = (game.playtime_minutes or 0) / 60

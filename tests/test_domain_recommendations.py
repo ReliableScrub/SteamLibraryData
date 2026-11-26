@@ -23,7 +23,22 @@ from recommendations.neighbors import (
 from recommendations.profile import build_preference_profile
 from recommendations.similar import SimilarGameIndex
 
+from types import SimpleNamespace
 
+from recommendations.baseline import PUBLIC_RECEPTION_MIN_REVIEWS
+from ui.game_display import (
+    description_text,
+    public_reception_text,
+    reception_badge,
+    status_badge_tone,
+)
+from ui.library_filtering import (
+    LibraryFilterState,
+    filter_library_games,
+    matches_hltb_range,
+    matches_install_state,
+    matches_library_type,
+)
 
 def make_domain_game(
     app_id,
@@ -754,3 +769,166 @@ def test_similar_games_support_adjust_sparse_matches_and_merge_trait_names(make_
     assert score.adjusted_similarity < score.similarity
     assert score.shared_traits.count("RPG") == 1
     assert "Fantasy" in score.shared_traits
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("Backlog", "accent"),
+        ("Playing", "accent"),
+        ("Completed", "positive"),
+        ("On Hold", "warning"),
+        ("Dropped", "danger"),
+        ("Inactive", "neutral"),
+        ("Unknown", "neutral"),
+    ],
+)
+def test_shared_status_badge_tone(status, expected):
+    assert status_badge_tone(status) == expected
+
+
+def test_shared_reception_missing_and_empty():
+    missing = SimpleNamespace(steamspy_positive=None, steamspy_negative=None)
+    empty = SimpleNamespace(steamspy_positive=0, steamspy_negative=0)
+
+    assert reception_badge(missing) == ("RECEPTION UNKNOWN", "neutral")
+    assert public_reception_text(missing) == "Not fetched"
+
+    assert reception_badge(empty) == ("NO REVIEWS", "neutral")
+    assert public_reception_text(empty) == "No reviews"
+
+
+def test_shared_reception_positive():
+    count = max(PUBLIC_RECEPTION_MIN_REVIEWS, 1)
+    game = SimpleNamespace(steamspy_positive=count, steamspy_negative=0)
+
+    assert reception_badge(game) == ("100% POSITIVE", "positive")
+    assert public_reception_text(game) == f"100% positive ({count:,} reviews)"
+
+
+def test_shared_reception_low_sample_warning():
+    if PUBLIC_RECEPTION_MIN_REVIEWS <= 1:
+        pytest.skip("The reception threshold does not permit a smaller positive sample.")
+
+    game = SimpleNamespace(steamspy_positive=1, steamspy_negative=0)
+
+    assert reception_badge(game) == ("100% POSITIVE", "warning")
+    assert "Too few reviews" in public_reception_text(game)
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        (None, "Loading Steam description..."),
+        ("", "No Steam description is available."),
+        ("A sample Steam description.", "A sample Steam description."),
+    ],
+)
+def test_shared_description_text(description, expected):
+    game = SimpleNamespace(steam_short_description=description)
+    assert description_text(game) == expected
+
+
+@pytest.mark.parametrize(
+    ("installed", "selected", "expected"),
+    [
+        (True, "Installed", True),
+        (False, "Installed", False),
+        (None, "Installed", False),
+        (False, "Not Installed", True),
+        (None, "Not Installed", False),
+        (None, "Any Install State", True),
+    ],
+)
+def test_shared_install_filter(installed, selected, expected):
+    game = make_domain_game(1, "Test Game", steam_type="game")
+    game.installed = installed
+    assert matches_install_state(game, selected) is expected
+
+
+def test_shared_hltb_range_filter():
+    game = make_domain_game(1, "Test Game", steam_type="game")
+    game.hltb_main = 12.0
+
+    assert matches_hltb_range(game, "Main Story", 5, 20)
+    assert not matches_hltb_range(game, "Main Story", 15, 20)
+    assert not matches_hltb_range(game, "Completionist", 5, 20)
+    assert matches_hltb_range(game, "Completionist", 0, 0)
+
+
+def test_library_filter_type_rules():
+    game = make_domain_game(1, "Example Game", steam_type="game")
+    classifier = GameClassifier([game])
+
+    assert matches_library_type(game, "Game", classifier)
+    assert not matches_library_type(game, "Software", classifier)
+
+
+def test_library_filter_combines_conditions():
+    first = make_domain_game(1, "First Game", steam_type="game")
+    second = make_domain_game(2, "Second Game", steam_type="game")
+
+    for game in (first, second):
+        game.hltb_main = 12.0
+        game.installed = True
+        game.steam_features_checked = True
+        game.steam_feature_ids = {2, 23}
+
+    second.installed = False
+
+    state = LibraryFilterState(
+        status="Backlog",
+        steam_type="Game",
+        install_state="Installed",
+        hltb_min=5,
+        hltb_max=20,
+        rating="★★★",
+        steam_features=frozenset({23}),
+    )
+
+    result = filter_library_games(
+        [first, second],
+        state,
+        GameClassifier([first, second]),
+        lambda game: True,
+        ratings={1: 3, 2: 3},
+        now=1800000000,
+    )
+
+    assert [game.app_id for game in result] == [1]
+
+
+def test_library_filter_achievement_thresholds():
+    game = make_domain_game(1, "Test Game", steam_type="game")
+    game.achievements_checked = True
+    game.achievement_total = 20
+    game.achievements_unlocked = 15
+
+    assert LibraryFilterState(
+        achievement_mode="At least % unlocked",
+        achievement_percent=75,
+    ).matches_achievement(game)
+
+    assert not LibraryFilterState(
+        achievement_mode="At least % unlocked",
+        achievement_percent=80,
+    ).matches_achievement(game)
+
+    assert LibraryFilterState(
+        achievement_mode="Remaining at most",
+        achievement_remaining=5,
+    ).matches_achievement(game)
+
+
+def test_library_filter_missing_features():
+    game = make_domain_game(1, "Test Game", steam_type="game")
+    game.steam_features_checked = False
+    game.steam_features_unavailable = False
+
+    assert LibraryFilterState(
+        completeness_mode="Missing Steam Features",
+    ).matches_completeness(game)
+
+    game.steam_features_unavailable = True
+    assert not LibraryFilterState(
+        completeness_mode="Missing Steam Features",
+    ).matches_completeness(game)
