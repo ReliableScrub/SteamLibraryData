@@ -13,6 +13,15 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
+from ui.library.hltb_dialogs import review_single_hltb_game
+from ui.library.refresh_controller import (
+    ManualHltbLookupSignals,
+    ManualHltbLookupWorker,
+    SelectedGameRefreshController,
+    SelectedGameRefreshSignals,
+    SelectedGameRefreshWorker,
+)
+from ui.library.sorting import sort_library_games
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -69,6 +78,7 @@ from ui.game_display import (
     reception_badge,
     status_badge_tone,
 )
+from ui.filter_chip_bar import FilterChipBar
 from ui.library_filtering import LibraryFilterState, filter_library_games, matches_library_type
 from ui.game_table_model import GameTableModel
 from ui.genre_tag_filter import GenreTagFilterWidget
@@ -122,161 +132,6 @@ DEFAULT_LIBRARY_COLUMN_WIDTHS = (
     120,  # Achievements
     130,  # Steam Type
 )
-
-
-class SelectedGameRefreshSignals(QObject):
-    result_ready = Signal(str, object, object)
-    failed = Signal(str, object, str)
-    finished = Signal()
-
-
-class SelectedGameRefreshWorker(QRunnable):
-    def __init__(
-        self,
-        source,
-        game,
-        steam_id=None,
-        steam_api_key=None,
-    ):
-        super().__init__()
-
-        self.source = source
-        self.game = game
-        self.steam_id = steam_id
-        self.steam_api_key = steam_api_key
-        self.signals = SelectedGameRefreshSignals()
-
-    def run(self):
-        try:
-            if self.source == "hltb":
-                update_hltb(self.game)
-
-            elif self.source == "metadata":
-                update_metadata(self.game)
-
-            elif self.source == "achievements":
-                if not self.steam_id:
-                    raise ValueError("A SteamID64 is required to refresh achievements.")
-
-                if not self.steam_api_key:
-                    raise ValueError(
-                        "A Steam Web API key is required to refresh achievements."
-                    )
-
-                update_achievements(
-                    self.game,
-                    self.steam_id,
-                    self.steam_api_key,
-                )
-
-            else:
-                raise ValueError(f"Unknown selected-game refresh source: {self.source}")
-
-            self.signals.result_ready.emit(
-                self.source,
-                self.game,
-                None,
-            )
-
-        except Exception as error:  # noqa: BLE001
-            self.signals.failed.emit(
-                self.source,
-                self.game,
-                f"{type(error).__name__}: {error}",
-            )
-
-        finally:
-            self.signals.finished.emit()
-
-
-class SelectedGameRefreshController(QObject):
-    busy_changed = Signal(bool)
-    succeeded = Signal(str, object)
-    failed = Signal(str, object, str)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-
-        self.thread_pool = QThreadPool.globalInstance()
-        self._busy = False
-        self._active_worker = None
-
-    def is_running(self):
-        return self._busy
-
-    def start(
-        self,
-        source,
-        game,
-        steam_id=None,
-        steam_api_key=None,
-    ):
-        if self._busy or game is None:
-            return False
-
-        self._busy = True
-        self.busy_changed.emit(True)
-
-        worker = SelectedGameRefreshWorker(
-            source,
-            game,
-            steam_id=steam_id,
-            steam_api_key=steam_api_key,
-        )
-
-        self._active_worker = worker
-
-        worker.signals.result_ready.connect(self._apply_result)
-        worker.signals.failed.connect(self.failed.emit)
-        worker.signals.finished.connect(self._finished)
-
-        self.thread_pool.start(worker)
-
-        return True
-
-    def _apply_result(
-        self,
-        source,
-        game,
-        _result,
-    ):
-        self.succeeded.emit(
-            source,
-            game,
-        )
-
-    def _finished(self):
-        self._active_worker = None
-        self._busy = False
-        self.busy_changed.emit(False)
-
-
-class ManualHltbLookupSignals(QObject):
-    result_ready = Signal(object, object)
-    failed = Signal(object, str)
-    finished = Signal()
-
-
-class ManualHltbLookupWorker(QRunnable):
-    def __init__(self, game, reference):
-        super().__init__()
-
-        self.game = game
-        self.reference = reference
-        self.signals = ManualHltbLookupSignals()
-
-    def run(self):
-        try:
-            candidate = get_hltb_candidate_by_reference(self.reference)
-            self.signals.result_ready.emit(self.game, candidate)
-        except Exception as error:  # noqa: BLE001
-            self.signals.failed.emit(
-                self.game,
-                f"{type(error).__name__}: {error}",
-            )
-        finally:
-            self.signals.finished.emit()
-
 
 class EscapeClearsLineEdit(QLineEdit):
     def keyPressEvent(self, event):
@@ -489,11 +344,7 @@ class LibraryTab(QWidget):
         self.summary_label = QLabel("")
         self.summary_label.setProperty("summaryText", True)
 
-        self.filter_chip_widget = QWidget()
-        self.filter_chip_layout = QHBoxLayout(self.filter_chip_widget)
-        self.filter_chip_layout.setContentsMargins(0, 0, 0, 0)
-        self.filter_chip_layout.setSpacing(6)
-        self.filter_chip_widget.setVisible(False)
+        self.filter_chip_bar = FilterChipBar(self)
 
         self.no_results_frame = QFrame()
         self.no_results_frame.setProperty("noResults", True)
@@ -982,7 +833,7 @@ class LibraryTab(QWidget):
 
         layout.addLayout(search_row)
         layout.addWidget(filter_frame)
-        layout.addWidget(self.filter_chip_widget)
+        layout.addWidget(self.filter_chip_bar)
         layout.addWidget(summary_frame)
         layout.addWidget(self.no_results_frame)
         layout.addWidget(self.splitter, 1)
@@ -2277,34 +2128,7 @@ class LibraryTab(QWidget):
     def _update_filter_summary(self):
         specs = self._active_filter_specs()
 
-        while self.filter_chip_layout.count():
-            item = self.filter_chip_layout.takeAt(0)
-            widget = item.widget()
-
-            if widget is not None:
-                widget.deleteLater()
-
-        visible_specs = specs[:4]
-
-        for label, callback in visible_specs:
-            display_label = label if len(label) <= 32 else f"{label[:29]}…"
-            chip = QPushButton(f"{display_label}  ×")
-            chip.setProperty("filterChip", True)
-            chip.setToolTip(f"{label}\nClick to remove this filter.")
-            chip.clicked.connect(callback)
-            self.filter_chip_layout.addWidget(chip)
-
-        hidden_count = len(specs) - len(visible_specs)
-
-        if hidden_count > 0:
-            more_label = QLabel(f"+{hidden_count} more")
-            more_label.setProperty("context", "muted")
-            self.filter_chip_layout.addWidget(more_label)
-
-        if specs:
-            self.filter_chip_layout.addStretch()
-
-        self.filter_chip_widget.setVisible(bool(specs))
+        self.filter_chip_bar.set_filters(specs)
         self.clear_filters_button.setEnabled(bool(specs))
 
         total = len(self.games)
@@ -2577,18 +2401,6 @@ class LibraryTab(QWidget):
         return (
             datetime.fromtimestamp(timestamp, tz=UTC).astimezone().strftime("%b %d, %Y")
         )
-
-    @staticmethod
-    def _description_text(game):
-        description = game.steam_short_description
-
-        if description is None:
-            return "Loading Steam description..."
-
-        if not description:
-            return "No Steam description is available."
-
-        return description
 
     def _request_short_description(self, game):
         if game.steam_short_description is not None:
@@ -2911,153 +2723,7 @@ class LibraryTab(QWidget):
             self.data_changed.emit()
 
     def _review_single_hltb_game(self, game):
-        candidates = load_hltb_candidates(game.app_id)
-
-        if not candidates:
-            return "skip"
-
-        dialog = QDialog(self)
-
-        dialog.setWindowTitle("Review HLTB Match")
-        dialog.resize(600, 350)
-
-        layout = QVBoxLayout(dialog)
-        title_label = QLabel(f"Steam game:\n{game.name}")
-
-        title_label.setWordWrap(True)
-        layout.addWidget(title_label)
-
-        candidate_combo = QComboBox()
-
-        for candidate in candidates:
-            similarity = candidate.get("similarity") or 0
-
-            candidate_combo.addItem(f"{candidate['game_name']} ({similarity:.2f})")
-
-        layout.addWidget(candidate_combo)
-
-        details_label = QLabel()
-
-        details_label.setWordWrap(True)
-        layout.addWidget(details_label)
-
-        open_button = QPushButton("Open HLTB Page")
-
-        layout.addWidget(open_button)
-
-        button_row = QHBoxLayout()
-        accept_button = QPushButton("Accept Match")
-        accept_button.setProperty("role", "primary")
-        accept_button.setToolTip("Use the selected HLTB entry for this Steam game.")
-
-        skip_button = QPushButton("Skip")
-        skip_button.setToolTip(
-            "Leave this game pending and continue to the next review item."
-        )
-
-        no_match_button = QPushButton("No Match")
-        no_match_button.setProperty("role", "warning")
-        no_match_button.setToolTip(
-            "Mark this game as checked with no usable HLTB match."
-        )
-
-        close_button = QPushButton("Close Review")
-        close_button.setToolTip(
-            "Stop reviewing. Remaining games stay pending for later."
-        )
-
-        button_row.addWidget(accept_button)
-        button_row.addWidget(skip_button)
-        button_row.addWidget(no_match_button)
-        button_row.addWidget(close_button)
-        layout.addLayout(button_row)
-
-        result = {"action": "close"}
-
-        def selected_candidate():
-            index = candidate_combo.currentIndex()
-
-            if index < 0:
-                return None
-
-            return candidates[index]
-
-        def format_time(value):
-            if value is None:
-                return "Unknown"
-
-            return f"{value:.1f} h"
-
-        def update_candidate_details():
-            candidate = selected_candidate()
-
-            if candidate is None:
-                details_label.setText("No candidate selected.")
-                open_button.setEnabled(False)
-
-                return
-
-            similarity = candidate.get("similarity") or 0
-
-            details_label.setText(
-                f"HLTB title: {candidate['game_name']}\n\nSimilarity: {similarity:.2f}\n\nMain Story: {format_time(candidate.get('main_story'))}\nMain + Extra: {format_time(candidate.get('main_extra'))}\nCompletionist: {format_time(candidate.get('completionist'))}\nAll Styles: {format_time(candidate.get('all_styles'))}\n\nSearch query: {candidate.get('search_query') or 'Unknown'}"
-            )
-            open_button.setEnabled(bool(candidate.get("game_web_link")))
-
-        def open_candidate_page():
-            candidate = selected_candidate()
-
-            if candidate is None:
-                return
-
-            url = candidate.get("game_web_link")
-
-            if not url:
-                return
-
-            QDesktopServices.openUrl(QUrl(url))
-
-        def accept_candidate():
-            candidate = selected_candidate()
-
-            if candidate is None:
-                return
-
-            accept_hltb_candidate(game, candidate)
-
-            result["action"] = "accept"
-
-            dialog.accept()
-
-        def mark_no_match():
-            set_hltb_no_match(game)
-
-            result["action"] = "no_match"
-
-            dialog.accept()
-
-        def skip_game():
-            result["action"] = "skip"
-
-            dialog.accept()
-
-        def close_review():
-            result["action"] = "close"
-
-            dialog.reject()
-
-        candidate_combo.currentIndexChanged.connect(update_candidate_details)
-        open_button.clicked.connect(open_candidate_page)
-        accept_button.clicked.connect(accept_candidate)
-
-        no_match_button.clicked.connect(mark_no_match)
-        skip_button.clicked.connect(skip_game)
-        close_button.clicked.connect(close_review)
-        update_candidate_details()
-
-        dialog.exec()
-
-        return result["action"]
+        return review_single_hltb_game(game, self)
 
     def _set_selected_refresh_status(self, text, tone=None):
         self.selected_refresh_status.setText(text)
@@ -3624,143 +3290,14 @@ class LibraryTab(QWidget):
 
     def sort_games_by_column(self, games):
         column = self.header_sort_column
-
-        reverse = self.header_sort_order == Qt.SortOrder.DescendingOrder
-
-        if column == 0:
-            return sorted(
-                games,
-                key=lambda game: game.name.lower(),
-                reverse=reverse,
-            )
-
-        if column == 1:
-            status_order = {
-                "Backlog": 0,
-                "Playing": 1,
-                "On Hold": 2,
-                "Inactive": 3,
-                "Completed": 4,
-                "Dropped": 5,
-            }
-
-            return sorted(
-                games,
-                key=lambda game: status_order.get(
-                    game.effective_status(),
-                    99,
-                ),
-                reverse=reverse,
-            )
-
-        if column == 2:
-            return sorted(
-                games,
-                key=lambda game: game.playtime_minutes,
-                reverse=reverse,
-            )
-
-        if column == 3:
-            return sorted(
-                games,
-                key=lambda game: game.last_played_timestamp or 0,
-                reverse=reverse,
-            )
-
-        if column == 4:
-            ratings = load_game_ratings()
-
-            return sorted(
-                games,
-                key=lambda game: ratings.get(
-                    game.app_id,
-                    0,
-                ),
-                reverse=reverse,
-            )
-
-        if column == 5:
-
-            def hltb_key(game):
-                value = self.current_hltb_time(game)
-
-                if value is None:
-                    if reverse:
-                        return float("-inf")
-
-                    return float("inf")
-
-                return value
-
-            return sorted(
-                games,
-                key=hltb_key,
-                reverse=reverse,
-            )
-
-        if column == 6:
-            numeric_games = []
-            no_achievement_games = []
-            unknown_games = []
-
-            for game in games:
-                total = game.achievement_total
-                unlocked = game.achievements_unlocked
-
-                if total is None or unlocked is None:
-                    unknown_games.append(game)
-                elif total == 0:
-                    no_achievement_games.append(game)
-                else:
-                    numeric_games.append(game)
-
-            numeric_games = sorted(
-                numeric_games,
-                key=lambda game: (
-                    game.achievement_percent() or 0,
-                    game.name.lower(),
-                ),
-                reverse=reverse,
-            )
-            no_achievement_games = sorted(
-                no_achievement_games,
-                key=lambda game: game.name.lower(),
-            )
-            unknown_games = sorted(
-                unknown_games,
-                key=lambda game: game.name.lower(),
-            )
-
-            return numeric_games + no_achievement_games + unknown_games
-
-        if column == 7:
-            type_order = {
-                "Game": 0,
-                "Bonus Content": 1,
-                "Test / Beta": 2,
-                "Unknown (Test / Beta)": 3,
-                "Unknown (Game)": 4,
-                "Unknown": 5,
-                "Software": 6,
-                "Unknown (Software)": 7,
-                "DLC": 8,
-                "Video": 9,
-                "Hardware": 10,
-            }
-
-            return sorted(
-                games,
-                key=lambda game: (
-                    type_order.get(
-                        self._display_steam_type(game),
-                        99,
-                    ),
-                    game.name.lower(),
-                ),
-                reverse=reverse,
-            )
-
-        return games
+        return sort_library_games(
+            games,
+            column,
+            reverse=self.header_sort_order == Qt.SortOrder.DescendingOrder,
+            ratings=load_game_ratings() if column == 4 else None,
+            hltb_time=self.current_hltb_time,
+            display_steam_type=self._display_steam_type,
+        )
 
     def refresh_ratings(self):
         self.game_table_model.set_ratings(load_game_ratings())
