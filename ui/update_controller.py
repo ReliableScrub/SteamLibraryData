@@ -271,6 +271,7 @@ class UpdateController(QObject):
         self._startup_refresh_active = False
         self._startup_steam_id = None
         self._startup_update_missing = True
+        self._startup_recent_steam_id = None
         self._library_refresh_succeeded = False
 
         self._library.succeeded.connect(self._library_succeeded)
@@ -725,6 +726,33 @@ class UpdateController(QObject):
 
         return "started"
 
+    def _queue_startup_recent_achievements(self):
+        steam_id = self._startup_recent_steam_id
+        self._startup_recent_steam_id = None
+
+        if steam_id is not None:
+            QTimer.singleShot(0, lambda: self._run_startup_recent_achievements(steam_id))
+
+    def _run_startup_recent_achievements(self, steam_id, attempt=0):
+        if self.is_running():
+            if attempt < 8:
+                QTimer.singleShot(
+                    250,
+                    lambda: self._run_startup_recent_achievements(steam_id, attempt + 1),
+                )
+            else:
+                self.status_changed.emit(
+                    "all", "Startup recent achievements skipped: update still busy"
+                )
+            return
+
+        result = self.start_recent_achievement_refresh(steam_id)
+
+        if result == "started":
+            self.status_changed.emit("all", "Startup: Refreshing recent achievements...")
+        elif result not in {"nothing", "started"}:
+            self.status_changed.emit("all", f"Recent achievements did not start: {result}")
+            
     def start_startup_refresh(self, steam_id, update_missing=True):
         if self.is_running():
             return "busy"
@@ -747,38 +775,49 @@ class UpdateController(QObject):
             return "busy"
 
         result = self.start_all_missing(steam_id)
-        if result == "nothing":
+
+        if result == "started":
+            self._startup_recent_steam_id = steam_id
+        elif result == "nothing":
             self.status_changed.emit("all", "Startup: All eligible records already checked")
-        elif result not in {"started", "nothing"}:
+            self._startup_recent_steam_id = steam_id
+            self._queue_startup_recent_achievements()
+        else:
             self.status_changed.emit("all", f"Startup missing data did not start: {result}")
+
         return result
 
     def _continue_startup_updates(self, steam_id, attempt=0):
-        # Run after the library QThread has completely finished. Starting the
-        # follow-up synchronously from its finished handler can be rejected as busy.
         if self.is_running():
             if attempt < 8:
-                QTimer.singleShot(250, lambda: self._continue_startup_updates(steam_id, attempt + 1))
+                QTimer.singleShot(
+                    250,
+                    lambda: self._continue_startup_updates(steam_id, attempt + 1),
+                )
             else:
-                self.status_changed.emit("all", "Startup missing data skipped: another update is running")
+                self.status_changed.emit(
+                    "all", "Startup missing data skipped: another update is running"
+                )
             return
 
         self.status_changed.emit("all", "Startup: Checking for missing data...")
         result = self.start_all_missing(steam_id)
+
         if result == "started":
+            self._startup_recent_steam_id = steam_id
             return
+
         if result == "busy" and attempt < 8:
-            QTimer.singleShot(250, lambda: self._continue_startup_updates(steam_id, attempt + 1))
+            QTimer.singleShot(
+                250,
+                lambda: self._continue_startup_updates(steam_id, attempt + 1),
+            )
             return
+
         if result == "nothing":
             self.status_changed.emit("all", "Startup: All eligible records already checked")
-            # Recent achievement playtime can change even after all initial
-            # enrichment sources have been checked.
-            recent_result = self.start_recent_achievement_refresh(steam_id)
-            if recent_result == "started":
-                self.status_changed.emit("all", "Startup: Refreshing recent achievements...")
-            elif recent_result not in {"nothing", "started"}:
-                self.status_changed.emit("all", f"Recent achievements did not start: {recent_result}")
+            self._startup_recent_steam_id = steam_id
+            self._queue_startup_recent_achievements()
             return
 
         self.status_changed.emit("all", f"Startup missing data did not start: {result}")
@@ -888,6 +927,7 @@ class UpdateController(QObject):
 
         if followup is not None:
             if was_cancelled:
+                self._startup_recent_steam_id = None
                 self.progress_changed.emit("all", 0, 0, False)
                 self.status_changed.emit("all", "Missing Data: Cancelled")
                 self._cancel_requested = False
@@ -895,6 +935,7 @@ class UpdateController(QObject):
                 return
 
             if not succeeded:
+                self._startup_recent_steam_id = None
                 self.progress_changed.emit("all", 0, 0, False)
                 self.status_changed.emit(
                     "all",
@@ -905,10 +946,13 @@ class UpdateController(QObject):
                 return
 
             self._cancel_requested = False
-            self._start_missing_sources(
-                steam_id,
-                reset_failures=False,
-            )
+            result = self._start_missing_sources(steam_id, reset_failures=False)
+
+            if result == "nothing":
+                self._queue_startup_recent_achievements()
+            elif result != "started":
+                self._startup_recent_steam_id = None
+
             return
 
         if was_cancelled:
@@ -1492,6 +1536,7 @@ class UpdateController(QObject):
 
     def _finish_combined(self):
         was_cancelled = self._cancel_requested
+        completed_context = self._combined_context
         processed = sum(self._combined_progress.values())
         failure_count = len(self._failures)
 
@@ -1559,6 +1604,10 @@ class UpdateController(QObject):
         self._combined_context = "missing"
         self._cancel_requested = False
         self.busy_changed.emit(self.is_running())
+        if completed_context == "missing" and not was_cancelled:
+            self._queue_startup_recent_achievements()
+        elif was_cancelled:
+            self._startup_recent_steam_id = None
 
     def retry_failures(self, steam_id=None):
         if self.is_running():

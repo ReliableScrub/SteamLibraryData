@@ -5,21 +5,26 @@ from datetime import UTC, datetime
 from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
-    QObject,
-    QRunnable,
     Qt,
     QThreadPool,
     QTimer,
     QUrl,
     Signal,
 )
+
+from ui.library.detail_formatting import game_details_text
+from ui.library.filter_specs import active_filter_specs
+from ui.library.reception import (
+    RECEPTION_FILTER_OPTIONS,
+    RECEPTION_SORT_OPTIONS,
+    matches_reception,
+    sort_games_by_reception,
+)
+from ui.library.table import LibraryGameTable
 from ui.library.hltb_dialogs import review_single_hltb_game
 from ui.library.refresh_controller import (
-    ManualHltbLookupSignals,
     ManualHltbLookupWorker,
     SelectedGameRefreshController,
-    SelectedGameRefreshSignals,
-    SelectedGameRefreshWorker,
 )
 from ui.library.sorting import sort_library_games
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
@@ -29,7 +34,6 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
-    QDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -52,18 +56,11 @@ from PySide6.QtWidgets import (
 from api.hltb_api import get_hltb_candidate_by_reference
 from api.steam_api import STEAM_FEATURE_CATEGORIES
 from game_classification import GameClassifier
-from game_updates import (
-    accept_hltb_candidate,
-    set_hltb_no_match,
-    update_achievements,
-    update_hltb,
-    update_metadata,
-)
+from game_updates import accept_hltb_candidate
 from storage.database import (
     clear_game_rating,
     get_game_rating,
     load_game_ratings,
-    load_hltb_candidates,
     save_manual_status,
     set_game_rating,
 )
@@ -143,46 +140,6 @@ class EscapeClearsLineEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
-class LibraryTableView(QTableView):
-    def keyPressEvent(self, event):
-        plain_navigation = event.modifiers() == Qt.KeyboardModifier.NoModifier
-        navigation_keys = {
-            Qt.Key.Key_Up,
-            Qt.Key.Key_Down,
-            Qt.Key.Key_Home,
-            Qt.Key.Key_End,
-        }
-
-        if plain_navigation and event.key() in navigation_keys:
-            model = self.model()
-
-            if model is not None and model.rowCount() > 0:
-                current_row = self.currentIndex().row()
-
-                if event.key() == Qt.Key.Key_Home:
-                    target_row = 0
-                elif event.key() == Qt.Key.Key_End:
-                    target_row = model.rowCount() - 1
-                elif current_row < 0:
-                    target_row = 0
-                elif event.key() == Qt.Key.Key_Up:
-                    target_row = max(current_row - 1, 0)
-                else:
-                    target_row = min(current_row + 1, model.rowCount() - 1)
-
-                index = model.index(target_row, 0)
-                self.setCurrentIndex(index)
-                self.selectRow(target_row)
-                self.scrollTo(
-                    index,
-                    QAbstractItemView.ScrollHint.EnsureVisible,
-                )
-                event.accept()
-                return
-
-        super().keyPressEvent(event)
-
-
 class LibraryTab(QWidget):
     data_changed = Signal()
 
@@ -203,12 +160,6 @@ class LibraryTab(QWidget):
         self._manual_hltb_busy = False
         self._manual_hltb_worker = None
         self.description_requests_in_flight = set()
-        self._adjusting_columns = False
-        self._preferred_column_widths = list(DEFAULT_LIBRARY_COLUMN_WIDTHS)
-        self._column_save_timer = QTimer(self)
-        self._column_save_timer.setSingleShot(True)
-        self._column_save_timer.setInterval(250)
-        self._column_save_timer.timeout.connect(self._save_library_view)
 
         self._create_filter_controls()
         self._create_table()
@@ -312,6 +263,18 @@ class LibraryTab(QWidget):
                 "★★★★",
                 "★★★★★",
             ]
+        )
+
+        self.reception_filter = QComboBox()
+        self.reception_filter.addItems(RECEPTION_FILTER_OPTIONS)
+        self.reception_filter.setToolTip(
+            "Filter games by SteamSpy public reception, with low-sample games separated."
+        )
+
+        self.reception_sort_combo = QComboBox()
+        self.reception_sort_combo.addItems(RECEPTION_SORT_OPTIONS)
+        self.reception_sort_combo.setToolTip(
+            "Sort by reception percentage, placing low-sample and unknown results last."
         )
 
         self.pick_button = QPushButton("Pick Something For Me")
@@ -476,42 +439,18 @@ class LibraryTab(QWidget):
         )
 
     def _create_table(self):
-        self.table = LibraryTableView()
-        self.game_table_model = GameTableModel(self.filtered_games, self)
-
-        self.game_table_model.set_steam_type_resolver(self._display_steam_type)
-
-        self.game_table_model.set_ratings(load_game_ratings())
-
-        self.table.setModel(self.game_table_model)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setAlternatingRowColors(True)
-
-        header = self.table.horizontalHeader()
-        header.setDefaultAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        self.table = LibraryGameTable(
+            self.filtered_games,
+            steam_type_resolver=self._display_steam_type,
+            default_widths=DEFAULT_LIBRARY_COLUMN_WIDTHS,
+            parent=self,
         )
-        header.setSectionsClickable(True)
-        header.setSectionsMovable(True)
-        header.setSortIndicatorShown(False)
-        header.setStretchLastSection(False)
-        header.setMinimumSectionSize(70)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
-        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.game_table_model = self.table.game_table_model
+        self.columns = self.table.columns
 
-        for column, width in enumerate(DEFAULT_LIBRARY_COLUMN_WIDTHS):
-            header.resizeSection(column, width)
-
-        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        header.setToolTip(
-            "Drag headers to reorder columns. Drag dividers to resize. "
-            "Double-click a divider to auto-fit, or right-click for column options."
-        )
-        self.table.viewport().installEventFilter(self)
-        header.sectionClicked.connect(self.sort_by_column)
+        self.table.sort_column_requested.connect(self.sort_by_column)
+        self.columns.changed.connect(self._save_library_view)
 
     def _create_details(self):
         self.game_image = QLabel("Select a game")
@@ -639,6 +578,8 @@ class LibraryTab(QWidget):
         primary_filter_row.addWidget(self.install_filter)
         primary_filter_row.addWidget(QLabel("Rating:"))
         primary_filter_row.addWidget(self.rating_filter)
+        primary_filter_row.addWidget(QLabel("Reception:"))
+        primary_filter_row.addWidget(self.reception_filter)
         primary_filter_row.addStretch()
 
         hltb_filter_row = QHBoxLayout()
@@ -648,6 +589,9 @@ class LibraryTab(QWidget):
         hltb_filter_row.addWidget(self.hltb_min_filter)
         hltb_filter_row.addWidget(QLabel("to"))
         hltb_filter_row.addWidget(self.hltb_max_filter)
+        hltb_filter_row.addSpacing(12)
+        hltb_filter_row.addWidget(QLabel("Reception Sort:"))
+        hltb_filter_row.addWidget(self.reception_sort_combo)
         hltb_filter_row.addStretch()
 
         filter_frame = QFrame()
@@ -903,12 +847,10 @@ class LibraryTab(QWidget):
             update_controller.progress_changed.connect(self._update_progress_changed)
 
         self.splitter.splitterMoved.connect(self._splitter_moved)
-        header = self.table.horizontalHeader()
-        header.sectionResized.connect(self._table_column_resized)
-        header.sectionMoved.connect(self._table_columns_changed)
-        header.sectionHandleDoubleClicked.connect(self._auto_fit_column)
-        header.customContextMenuRequested.connect(self._show_header_context_menu)
         self.rating_filter.currentTextChanged.connect(self._library_filter_changed)
+        self.reception_filter.currentTextChanged.connect(self._library_filter_changed)
+        self.reception_sort_combo.currentTextChanged.connect(self._reception_sort_changed)
+
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_table_context_menu)
 
@@ -1454,6 +1396,18 @@ class LibraryTab(QWidget):
             if rating_index >= 0:
                 self.rating_filter.setCurrentIndex(rating_index)
 
+        for combo, key in (
+            (self.reception_filter, "reception_filter"),
+            (self.reception_sort_combo, "reception_order"),
+        ):
+            value = settings.get(key)
+
+            if isinstance(value, str):
+                index = combo.findText(value)
+
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+
         self.genre_tag_filter.set_selected_filters(
             settings.get("game_genres", ()),
             settings.get("software_genres", ()),
@@ -1549,7 +1503,12 @@ class LibraryTab(QWidget):
             )
             self.game_table_model.set_sort_column(self.header_sort_column)
 
-        self._restore_table_columns(settings)
+        if self.reception_sort_combo.currentIndex() != 0:
+            self.header_sort_column = None
+            self.table.horizontalHeader().setSortIndicatorShown(False)
+            self.game_table_model.set_sort_column(None)
+
+        self.columns.restore(settings)
 
         splitter_sizes = settings.get("splitter_sizes")
 
@@ -1570,6 +1529,8 @@ class LibraryTab(QWidget):
                 "install_state": self.install_filter.currentText(),
                 "hide_completed": self.hide_completed_button.isChecked(),
                 "rating": self.rating_filter.currentText(),
+                "reception_filter": self.reception_filter.currentText(),
+                "reception_order": self.reception_sort_combo.currentText(),
                 "hltb_metric": self.hltb_metric_filter.currentText(),
                 "hltb_min": self.hltb_min_filter.value(),
                 "hltb_max": self.hltb_max_filter.value(),
@@ -1597,222 +1558,15 @@ class LibraryTab(QWidget):
                     else "ascending"
                 ),
                 "splitter_sizes": self.splitter.sizes(),
-                "column_widths": list(self._preferred_column_widths),
-                "column_order": [
-                    self.table.horizontalHeader().logicalIndex(visual_index)
-                    for visual_index in range(self.game_table_model.columnCount())
-                ],
-                "hidden_columns": [
-                    column
-                    for column in range(self.game_table_model.columnCount())
-                    if self.table.isColumnHidden(column)
-                ],
+                **self.columns.view_settings(),
             }
         )
 
-    def _restore_table_columns(self, settings):
-        header = self.table.horizontalHeader()
-        column_count = self.game_table_model.columnCount()
-        widths = settings.get("column_widths")
-
-        if (
-            isinstance(widths, list)
-            and len(widths) == column_count
-            and all(isinstance(width, int) and width >= 70 for width in widths)
-        ):
-            self._preferred_column_widths = list(widths)
-        else:
-            self._preferred_column_widths = list(DEFAULT_LIBRARY_COLUMN_WIDTHS)
-
-        order = settings.get("column_order")
-        hidden_columns = settings.get("hidden_columns", [])
-
-        self._adjusting_columns = True
-        header.blockSignals(True)
-
-        try:
-            for column, width in enumerate(self._preferred_column_widths):
-                header.resizeSection(column, width)
-
-            if (
-                isinstance(order, list)
-                and len(order) == column_count
-                and sorted(order) == list(range(column_count))
-            ):
-                for target_visual_index, logical_index in enumerate(order):
-                    current_visual_index = header.visualIndex(logical_index)
-
-                    if current_visual_index != target_visual_index:
-                        header.moveSection(current_visual_index, target_visual_index)
-
-            hidden_set = {
-                column
-                for column in hidden_columns
-                if isinstance(column, int) and 0 < column < column_count
-            }
-
-            for column in range(column_count):
-                self.table.setColumnHidden(column, column in hidden_set)
-        finally:
-            header.blockSignals(False)
-            self._adjusting_columns = False
-
-        QTimer.singleShot(0, self._fit_table_columns)
-
-    def eventFilter(self, watched, event):
-        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
-            QTimer.singleShot(0, self._fit_table_columns)
-
-        return super().eventFilter(watched, event)
-
     def _fit_table_columns(self):
-        if self._adjusting_columns:
-            return
-
-        column_count = self.game_table_model.columnCount()
-        visible_columns = [
-            column
-            for column in range(column_count)
-            if not self.table.isColumnHidden(column)
-        ]
-
-        if not visible_columns:
-            return
-
-        available_width = self.table.viewport().width()
-
-        if available_width <= 0:
-            return
-
-        preferred = {
-            column: max(self._preferred_column_widths[column], 70)
-            for column in visible_columns
-        }
-        preferred_total = sum(preferred.values())
-        filler_column = 0 if 0 in visible_columns else visible_columns[0]
-        target_widths = dict(preferred)
-
-        if preferred_total < available_width:
-            target_widths[filler_column] += available_width - preferred_total
-
-        header = self.table.horizontalHeader()
-        self._adjusting_columns = True
-
-        try:
-            for column, width in target_widths.items():
-                if header.sectionSize(column) != width:
-                    header.resizeSection(column, width)
-        finally:
-            self._adjusting_columns = False
-
-    def _table_column_resized(self, logical_index, _old_size, new_size):
-        if self._adjusting_columns:
-            return
-
-        if 0 <= logical_index < len(self._preferred_column_widths):
-            self._preferred_column_widths[logical_index] = max(int(new_size), 70)
-
-        self._column_save_timer.start()
-        QTimer.singleShot(0, self._fit_table_columns)
-
-    def _table_columns_changed(self, *_):
-        if self._adjusting_columns:
-            return
-
-        self._column_save_timer.start()
-        QTimer.singleShot(0, self._fit_table_columns)
-
-    def _auto_fit_column(self, logical_index):
-        if not 0 <= logical_index < self.game_table_model.columnCount():
-            return
-
-        self.table.resizeColumnToContents(logical_index)
-        width = max(self.table.horizontalHeader().sectionSize(logical_index), 70)
-        self._preferred_column_widths[logical_index] = width
-        self._save_library_view()
-        self._fit_table_columns()
-
-    def _show_header_context_menu(self, position):
-        header = self.table.horizontalHeader()
-        logical_index = header.logicalIndexAt(position)
-        menu = QMenu(self)
-        auto_fit_action = None
-
-        if logical_index >= 0:
-            label = self.game_table_model.headerData(
-                logical_index,
-                Qt.Orientation.Horizontal,
-                Qt.ItemDataRole.DisplayRole,
-            )
-            auto_fit_action = menu.addAction(f"Auto-fit {label}")
-            menu.addSeparator()
-
-        visibility_actions = {}
-
-        for column in range(self.game_table_model.columnCount()):
-            label = self.game_table_model.headerData(
-                column,
-                Qt.Orientation.Horizontal,
-                Qt.ItemDataRole.DisplayRole,
-            )
-            action = menu.addAction(str(label))
-            action.setCheckable(True)
-            action.setChecked(not self.table.isColumnHidden(column))
-
-            if column == 0:
-                action.setEnabled(False)
-                action.setToolTip("The Game column is always shown.")
-
-            visibility_actions[action] = column
-
-        menu.addSeparator()
-        reset_action = menu.addAction("Reset Columns")
-        selected_action = menu.exec(header.viewport().mapToGlobal(position))
-
-        if selected_action is None:
-            return
-
-        if selected_action == auto_fit_action and logical_index >= 0:
-            self._auto_fit_column(logical_index)
-            return
-
-        if selected_action == reset_action:
-            self.reset_table_columns()
-            return
-
-        column = visibility_actions.get(selected_action)
-
-        if column is None or column == 0:
-            return
-
-        self.table.setColumnHidden(column, not selected_action.isChecked())
-        self._save_library_view()
-        self._fit_table_columns()
+        self.columns.fit()
 
     def reset_table_columns(self):
-        header = self.table.horizontalHeader()
-        self._preferred_column_widths = list(DEFAULT_LIBRARY_COLUMN_WIDTHS)
-        self._adjusting_columns = True
-        header.blockSignals(True)
-
-        try:
-            for column in range(self.game_table_model.columnCount()):
-                self.table.setColumnHidden(column, False)
-
-            for logical_index in range(self.game_table_model.columnCount()):
-                current_visual_index = header.visualIndex(logical_index)
-
-                if current_visual_index != logical_index:
-                    header.moveSection(current_visual_index, logical_index)
-
-            for column, width in enumerate(self._preferred_column_widths):
-                header.resizeSection(column, width)
-        finally:
-            header.blockSignals(False)
-            self._adjusting_columns = False
-
-        self._fit_table_columns()
-        self._save_library_view()
+        self.columns.reset()
 
     def _library_display_size_changed(self, *_):
         self._apply_library_display_size()
@@ -1858,6 +1612,14 @@ class LibraryTab(QWidget):
         self._fit_table_columns()
         self._save_library_view()
 
+    def _reception_sort_changed(self, *_):
+        if self.reception_sort_combo.currentIndex() != 0:
+            self.header_sort_column = None
+            self.table.horizontalHeader().setSortIndicatorShown(False)
+            self.game_table_model.set_sort_column(None)
+
+        self._library_filter_changed()
+
     def _library_filter_changed(self):
         self.apply_filters()
         self._save_library_view()
@@ -1890,6 +1652,7 @@ class LibraryTab(QWidget):
             self.install_filter,
             self.hide_completed_button,
             self.rating_filter,
+            self.reception_filter,
             self.hltb_metric_filter,
             self.hltb_min_filter,
             self.hltb_max_filter,
@@ -1913,6 +1676,7 @@ class LibraryTab(QWidget):
             self.install_filter.setCurrentText("Any Install State")
             self.hide_completed_button.setChecked(False)
             self.rating_filter.setCurrentText("All Ratings")
+            self.reception_filter.setCurrentText("All Reception")
             self.hltb_metric_filter.setCurrentText("Main Story")
             self.hltb_min_filter.setValue(0)
             self.hltb_max_filter.setValue(0)
@@ -1942,188 +1706,7 @@ class LibraryTab(QWidget):
         control.setCurrentText("Any")
 
     def _active_filter_specs(self):
-        specs = []
-        search_text = self.search_box.text().strip()
-
-        if search_text:
-            specs.append(
-                (
-                    f'Search: "{search_text}"',
-                    lambda checked=False: self.search_box.clear(),
-                )
-            )
-
-        status = self.status_filter.currentText()
-
-        if status != "All":
-            specs.append(
-                (
-                    f"Status: {status}",
-                    lambda checked=False: self.status_filter.setCurrentText("All"),
-                )
-            )
-
-        steam_type = self.type_filter.currentText()
-
-        if steam_type != "All Types":
-            specs.append(
-                (
-                    f"Type: {steam_type}",
-                    lambda checked=False: self.type_filter.setCurrentText("All Types"),
-                )
-            )
-
-        install_state = self.install_filter.currentText()
-
-        if install_state != "Any Install State":
-            specs.append(
-                (
-                    f"Install: {install_state}",
-                    lambda checked=False: self.install_filter.setCurrentText(
-                        "Any Install State"
-                    ),
-                )
-            )
-
-        if self.hide_completed_button.isChecked():
-            specs.append(
-                (
-                    "Hide Completed",
-                    lambda checked=False: self.hide_completed_button.setChecked(False),
-                )
-            )
-
-        min_hours = self.hltb_min_filter.value()
-        max_hours = self.hltb_max_filter.value()
-
-        if min_hours > 0 or max_hours > 0:
-            lower = f"{min_hours:g}h" if min_hours > 0 else "Min"
-            upper = f"{max_hours:g}h" if max_hours > 0 else "Max"
-            metric = self.hltb_metric_filter.currentText()
-            specs.append(
-                (
-                    f"HLTB {metric}: {lower}–{upper}",
-                    lambda checked=False: self._clear_hltb_range(),
-                )
-            )
-
-        for genre in self.genre_tag_filter.selected_game_genres():
-            specs.append(
-                (
-                    f"Genre: {genre}",
-                    lambda checked=False, value=genre: (
-                        self.genre_tag_filter.remove_filter("game_genre", value)
-                    ),
-                )
-            )
-
-        for genre in self.genre_tag_filter.selected_software_genres():
-            specs.append(
-                (
-                    f"Software genre: {genre}",
-                    lambda checked=False, value=genre: (
-                        self.genre_tag_filter.remove_filter("software_genre", value)
-                    ),
-                )
-            )
-
-        for tag in self.genre_tag_filter.selected_tags():
-            specs.append(
-                (
-                    f"Tag: {tag}",
-                    lambda checked=False, value=tag: (
-                        self.genre_tag_filter.remove_filter("tag", value)
-                    ),
-                )
-            )
-
-        rating = self.rating_filter.currentText()
-
-        if rating != "All Ratings":
-            specs.append(
-                (
-                    f"Rating: {rating}",
-                    lambda checked=False: self.rating_filter.setCurrentText(
-                        "All Ratings"
-                    ),
-                )
-            )
-
-        achievement_mode = self.achievement_filter.currentText()
-
-        if achievement_mode != "Any":
-            achievement_value = achievement_mode
-
-            if achievement_mode == "At least % unlocked":
-                achievement_value = (
-                    f"At least {self.achievement_percent_filter.value()}% unlocked"
-                )
-            elif achievement_mode == "Remaining at most":
-                achievement_value = (
-                    f"{self.achievement_remaining_filter.value()} remaining at most"
-                )
-
-            specs.append(
-                (
-                    f"Achievements: {achievement_value}",
-                    lambda checked=False: self._clear_advanced_mode(
-                        self.achievement_filter
-                    ),
-                )
-            )
-
-        playtime_mode = self.playtime_hltb_filter.currentText()
-
-        if playtime_mode != "Any":
-            playtime_value = playtime_mode
-
-            if playtime_mode == "Custom % of Completionist":
-                playtime_value = (
-                    f"{self.playtime_hltb_percent_filter.value()}% of Completionist"
-                )
-
-            specs.append(
-                (
-                    f"Playtime vs HLTB: {playtime_value}",
-                    lambda checked=False: self._clear_advanced_mode(
-                        self.playtime_hltb_filter
-                    ),
-                )
-            )
-
-        last_played = self.last_played_filter.currentText()
-
-        if last_played != "Any":
-            specs.append(
-                (
-                    f"Last played: {last_played}",
-                    lambda checked=False: self._clear_advanced_mode(
-                        self.last_played_filter
-                    ),
-                )
-            )
-
-        data_mode = self.data_completeness_filter.currentText()
-
-        if data_mode != "Any":
-            specs.append(
-                (
-                    f"Data: {data_mode}",
-                    lambda checked=False: self._clear_advanced_mode(
-                        self.data_completeness_filter
-                    ),
-                )
-            )
-
-        if self._selected_steam_features:
-            selected = set(self._selected_steam_features)
-            names = [STEAM_FEATURE_CATEGORIES[feature_id] for feature_id in sorted(selected) if feature_id in STEAM_FEATURE_CATEGORIES]
-            specs.append((
-                "Features: " + ", ".join(names),
-                lambda checked=False: self._set_steam_features(set()),
-            ))
-
-        return specs
+        return active_filter_specs(self)
 
     def _update_filter_summary(self):
         specs = self._active_filter_specs()
@@ -2334,7 +1917,20 @@ class LibraryTab(QWidget):
             now=time.time(),
         )
 
-        if self.header_sort_column is not None:
+        reception_mode = self.reception_filter.currentText()
+
+        if reception_mode != "All Reception":
+            filtered_games = [
+                game for game in filtered_games if matches_reception(game, reception_mode)
+            ]
+
+        reception_order = self.reception_sort_combo.currentText()
+
+        if reception_order == "Highest reception":
+            filtered_games = sort_games_by_reception(filtered_games, highest=True)
+        elif reception_order == "Lowest reception":
+            filtered_games = sort_games_by_reception(filtered_games, highest=False)
+        elif self.header_sort_column is not None:
             filtered_games = self.sort_games_by_column(filtered_games)
         else:
             filtered_games = sorted(filtered_games, key=lambda game: game.name.lower())
@@ -2376,32 +1972,6 @@ class LibraryTab(QWidget):
     def _description_text(game):
         return description_text(game)
 
-    @staticmethod
-    def _refresh_age_text(timestamp):
-        if not timestamp:
-            return "Never"
-
-        age_seconds = max(int(time.time()) - int(timestamp), 0)
-
-        if age_seconds < 60:
-            return "Just now"
-
-        if age_seconds < 60 * 60:
-            minutes = age_seconds // 60
-            return f"{minutes}m ago"
-
-        if age_seconds < 24 * 60 * 60:
-            hours = age_seconds // (60 * 60)
-            return f"{hours}h ago"
-
-        if age_seconds < 7 * 24 * 60 * 60:
-            days = age_seconds // (24 * 60 * 60)
-            return f"{days}d ago"
-
-        return (
-            datetime.fromtimestamp(timestamp, tz=UTC).astimezone().strftime("%b %d, %Y")
-        )
-
     def _request_short_description(self, game):
         if game.steam_short_description is not None:
             return
@@ -2432,108 +2002,19 @@ class LibraryTab(QWidget):
     def _short_description_failed(self, app_id, _error_message):
         self.description_requests_in_flight.discard(app_id)
 
-    @staticmethod
-    def _format_local_install(game):
-        if game.installed is None:
-            return "Unknown"
-
-        if not game.installed:
-            return "Not installed"
-
-        parts = ["Installed"]
-        size_bytes = game.installed_size_bytes
-
-        if size_bytes is not None and size_bytes > 0:
-            gib = size_bytes / (1024 ** 3)
-
-            if gib >= 1:
-                parts.append(f"{gib:.1f} GB")
-            else:
-                mib = size_bytes / (1024 ** 2)
-                parts.append(f"{mib:.0f} MB")
-
-        if game.install_drive:
-            parts.append(game.install_drive)
-
-        return " — ".join(parts)
-
     def _update_game_details_text(self, game):
-        playtime_hours = game.playtime_minutes / 60
-        hltb_metric = self.hltb_metric_filter.currentText()
-        game.hltb_time(hltb_metric)
+        metric = self.hltb_metric_filter.currentText()
+        hltb_text = self.game_table_model.hltb_display_text(game, metric=metric, long_unit=True)
 
-        hltb_text = self.game_table_model.hltb_display_text(
-            game,
-            metric=hltb_metric,
-            long_unit=True,
-        )
-
-        if game.achievement_total is None or game.achievements_unlocked is None:
-            achievement_text = "Unknown"
-        elif game.achievement_total == 0:
-            achievement_text = "None"
-        else:
-            achievement_text = f"{game.achievements_unlocked}/{game.achievement_total}"
-
-        genres = ", ".join(game.genres) if game.genres else "Unknown"
-        sorted_tags = sorted(game.tags.items(), key=lambda item: item[1], reverse=True)
-        tag_names = [tag for tag, _weight in sorted_tags[:8]]
-        tags = ", ".join(tag_names) if tag_names else "Unknown"
-        last_played_timestamp = game.last_played_timestamp or 0
-
-        if last_played_timestamp > 0:
-            last_played_text = (
-                datetime.fromtimestamp(last_played_timestamp, tz=UTC)
-                .astimezone()
-                .strftime("%b %d, %Y")
-            )
-        else:
-            last_played_text = "Never"
-
-        recent_minutes = game.playtime_2weeks_minutes or 0
-
-        if recent_minutes == 0:
-            recent_activity_text = "No recorded playtime"
-        elif recent_minutes >= 60:
-            recent_activity_text = f"{recent_minutes / 60:.1f} hours"
-        else:
-            recent_activity_text = f"{recent_minutes} minutes"
-
-        steam_type_text = self._display_steam_type(game)
-        install_text = self._format_local_install(game)
-        reception_text = self._public_reception_text(game)
-        description_text = self._description_text(game)
-
-        self.game_description.setText(description_text)
-
-        if game.steam_features_unavailable:
-            features_text = "Store listing unavailable"
-        elif not game.steam_features_checked:
-            features_text = "Not checked"
-        else:
-            feature_names = [STEAM_FEATURE_CATEGORIES[feature_id] for feature_id in sorted(game.steam_feature_ids) if feature_id in STEAM_FEATURE_CATEGORIES]
-            features_text = ", ".join(feature_names) if feature_names else "None listed"
-
-        refresh_text = (
-            f"HLTB {self._refresh_age_text(game.hltb_updated_at)}"
-            f" • Genre / Tags {self._refresh_age_text(game.metadata_updated_at)}"
-            f" • Achievements {self._refresh_age_text(game.achievements_updated_at)}"
-            f" • Features {self._refresh_age_text(game.steam_features_updated_at)}"
-        )
-
+        self.game_description.setText(self._description_text(game))
         self.game_details.setText(
-            f"Last played: {last_played_text}\n"
-            f"Last 2 weeks: {recent_activity_text}\n\n"
-            f"Steam Playtime: {playtime_hours:.1f} hours\n"
-            f"Local Install: {install_text}\n"
-            f"Steam Type: {steam_type_text}\n"
-            f"Public Reception: {reception_text}\n"
-            f"HLTB ({hltb_metric}): {hltb_text}\n"
-            f"Achievements: {achievement_text}\n"
-            f"Data refreshed: {refresh_text}\n\n"
-            f"Steam Features: {features_text}\n\n"
-            f"Genres: {genres}\n\n"
-            f"Tags: {tags}"
+            game_details_text(
+                game,
+                metric,
+                hltb_text,
+                self._display_steam_type(game),
+                self._public_reception_text(game),
+            )
         )
 
     def show_selected_game(self):
@@ -3241,6 +2722,11 @@ class LibraryTab(QWidget):
         super().hideEvent(event)
 
     def sort_by_column(self, column):
+        if self.reception_sort_combo.currentIndex() != 0:
+            self.reception_sort_combo.blockSignals(True)
+            self.reception_sort_combo.setCurrentIndex(0)
+            self.reception_sort_combo.blockSignals(False)
+
         descending_first_columns = {2, 3, 4, 5, 6}
         default_order = (
             Qt.SortOrder.DescendingOrder
