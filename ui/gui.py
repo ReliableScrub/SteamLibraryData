@@ -60,7 +60,7 @@ from storage.settings import (
     set_steam_id as save_steam_id,
 )
 from ui.maintenance_tab import MaintenanceTab
-from ui.recommendations_tab import RecommendationsTab
+from ui.recommendations.tab import RecommendationsTab
 from ui.theme import apply_theme
 from ui.update_controller import UpdateController
 from ui.window_state import restore_window_state, save_window_state
@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
                 or self._database_worker is not None):
             return
         if not any(
-            self.recommendations_tab.genre_tag_filter.is_backlog_eligible(game)
+            self.recommendations_tab.is_backlog_eligible(game)
             and game.effective_status() == "Backlog"
             and (game.genres or game.tags)
             for game in self.games

@@ -14,10 +14,10 @@ from PySide6.QtCore import Qt
 
 from game import Game
 from storage import database, settings
-import ui.recommendations_tab as recommendations_module
+import ui.recommendations.tab as recommendations_module
 from ui.gui import MainWindow
 from ui.maintenance_tab import MaintenanceTab
-from ui.recommendations_tab import RecommendationsTab
+from ui.recommendations.tab import RecommendationsTab
 from ui.update_controller import UpdateController
 
 
@@ -385,63 +385,43 @@ def test_main_window_bindings_do_not_reference_removed_buttons():
     assert ".metadata_button" not in source
     assert ".achievement_button" not in source
 
-
-@pytest.mark.parametrize(
-    ("panel_name", "content_name"),
-    [
-        ("for_you_left_panel", "for_you_left_content"),
-        ("similar_left_panel", "similar_left_content"),
-    ],
-)
+@pytest.mark.parametrize("card_name", ["for_you_card", "similar_card"])
 def test_recommendation_media_panels_are_vertical_scroll_areas(
-    recommendations_tab,
-    panel_name,
-    content_name,
+    recommendations_tab, card_name
 ):
-    panel = getattr(recommendations_tab, panel_name)
-    content = getattr(recommendations_tab, content_name)
+    card = getattr(recommendations_tab, card_name)
+    panel = card.media_panel
 
-    assert panel.widget() is content
+    assert panel.widget() is card.media_content
     assert panel.widgetResizable()
     assert panel.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     assert panel.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOn
 
 
 def test_recommendation_scroll_content_keeps_media_and_actions(recommendations_tab):
-    assert (
-        recommendations_tab.for_you_image.parent()
-        is recommendations_tab.for_you_left_content
-    )
-    assert (
-        recommendations_tab.for_you_trailer_player.parent()
-        is recommendations_tab.for_you_left_content
-    )
-    assert recommendations_tab.for_you_previous_button is not None
-    assert recommendations_tab.for_you_next_button is not None
+    for_you = recommendations_tab.for_you_card
+    similar = recommendations_tab.similar_card
 
-    assert (
-        recommendations_tab.similar_image.parent()
-        is recommendations_tab.similar_left_content
-    )
-    assert (
-        recommendations_tab.similar_trailer_player.parent()
-        is recommendations_tab.similar_left_content
-    )
-    assert recommendations_tab.similar_steam_button is not None
+    assert for_you.image.parent() is for_you.media_content
+    assert for_you.trailer.parent() is for_you.media_content
+    assert for_you.previous_button is not None
+    assert for_you.next_button is not None
+    assert for_you.steam_button is not None
+
+    assert similar.image.parent() is similar.media_content
+    assert similar.trailer.parent() is similar.media_content
+    assert similar.steam_button is not None
 
 
 @pytest.mark.parametrize(
-    ("panel_name", "page_name"),
+    ("card_name", "page_name"),
     [
-        ("for_you_left_panel", "for_you_page"),
-        ("similar_left_panel", "similar_page"),
+        ("for_you_card", "for_you_page"),
+        ("similar_card", "similar_page"),
     ],
 )
 def test_recommendation_panels_scroll_when_height_is_small(
-    qapp,
-    recommendations_tab,
-    panel_name,
-    page_name,
+    qapp, recommendations_tab, card_name, page_name
 ):
     recommendations_tab.resize(1100, 520)
     recommendations_tab.show()
@@ -450,7 +430,9 @@ def test_recommendation_panels_scroll_when_height_is_small(
     )
     qapp.processEvents()
 
-    panel = getattr(recommendations_tab, panel_name)
+    card = getattr(recommendations_tab, card_name)
+    panel = card.media_panel
+
     original_minimum = panel.minimumHeight()
     original_maximum = panel.maximumHeight()
 
@@ -462,7 +444,6 @@ def test_recommendation_panels_scroll_when_height_is_small(
     panel.setMinimumHeight(original_minimum)
     panel.setMaximumHeight(original_maximum)
 
-
 def _require_ui():
     pytest.importorskip("PySide6")
     from ui import gui
@@ -470,10 +451,13 @@ def _require_ui():
 
 
 def test_gui_and_library_tab_import_with_steam_features():
-    _require_ui()  # Fails if a public API was removed from any imported module.
+    _require_ui()
     from ui.library.tab import LibraryTab
+    from ui.recommendations.tab import RecommendationsTab
     from ui.update_controller import SteamLibraryRefreshController
+
     assert LibraryTab is not None
+    assert RecommendationsTab is not None
     assert SteamLibraryRefreshController is not None
 
 
