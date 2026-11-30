@@ -59,7 +59,6 @@ from storage.settings import (
 from storage.settings import (
     set_steam_id as save_steam_id,
 )
-from ui.library_tab import LibraryTab
 from ui.maintenance_tab import MaintenanceTab
 from ui.recommendations_tab import RecommendationsTab
 from ui.theme import apply_theme

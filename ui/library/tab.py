@@ -877,17 +877,6 @@ class LibraryTab(QWidget):
     def _review_single_hltb_game(self, game):
         return review_single_hltb_game(game, self)
 
-    def _set_selected_refresh_status(self, text, tone=None):
-        self.selected_refresh_status.setText(text)
-        self.selected_refresh_status.setProperty("status", tone or "")
-        style = self.selected_refresh_status.style()
-
-        if style is not None:
-            style.unpolish(self.selected_refresh_status)
-            style.polish(self.selected_refresh_status)
-
-        self.selected_refresh_status.update()
-
     def _main_window(self):
         return self.window()
 
@@ -1281,12 +1270,6 @@ class LibraryTab(QWidget):
         self._manual_hltb_worker = None
         self._manual_hltb_busy = False
         self._update_selected_refresh_enabled()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-
-        if hasattr(self, "details_panel"):
-            QTimer.singleShot(0, self.update_media_sizes)
 
     def hideEvent(self, event):
         self.details.pause_trailer()

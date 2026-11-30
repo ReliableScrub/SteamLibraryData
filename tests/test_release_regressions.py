@@ -267,7 +267,7 @@ def _require_ui():
 
 def test_gui_and_library_tab_import_with_steam_features():
     _require_ui()  # Fails if a public API was removed from any imported module.
-    from ui.library_tab import LibraryTab
+    from ui.library.tab import LibraryTab
     from ui.update_controller import SteamLibraryRefreshController
     assert LibraryTab is not None
     assert SteamLibraryRefreshController is not None
