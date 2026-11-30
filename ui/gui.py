@@ -65,6 +65,7 @@ from ui.recommendations_tab import RecommendationsTab
 from ui.theme import apply_theme
 from ui.update_controller import UpdateController
 from ui.window_state import restore_window_state, save_window_state
+from ui.library.tab import LibraryTab
 
 OFFICIAL_REPOSITORY_URL = "https://github.com/ReliableScrub/SteamLibraryData"
 DISCUSSIONS_URL = f"{OFFICIAL_REPOSITORY_URL}/discussions"
@@ -473,7 +474,7 @@ class MainWindow(QMainWindow):
 
         self.maintenance_tab.remove_api_key_button.clicked.connect(self.remove_api_key)
 
-        self.library_tab.help_faq_button.clicked.connect(self.show_help_faq)
+        self.library_tab.help_faq_requested.connect(self.show_help_faq)
         self.recommendations_tab.help_faq_button.clicked.connect(self.show_help_faq)
         self.maintenance_tab.help_faq_button.clicked.connect(self.show_help_faq)
 
@@ -1179,7 +1180,7 @@ class MainWindow(QMainWindow):
             reason = "Finish or cancel the current update or recommendation build first."
         elif self.local_install_scan_worker is not None:
             reason = "The local installation scan is still running."
-        elif self.library_tab._selected_refresh_controller.is_running() or self.library_tab._manual_hltb_busy:
+        elif self.library_tab.has_active_operations():
             reason = "A selected-game data operation is still running."
         elif QThreadPool.globalInstance().activeThreadCount() > 0:
             reason = "Other background tasks are still active. Try again after they finish."
