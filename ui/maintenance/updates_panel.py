@@ -16,12 +16,15 @@ class MaintenanceUpdatesPanel(QFrame):
         self.setProperty("accentCard", True)
         self._review_available = False
         self._busy = False
+        self._update_running = False
+        self._cancel_pending = False
         self._create_update_controls()
         self._create_layout()
 
     def _create_update_controls(self):
         self.update_all_status = ElidedStatusLabel("Missing Data")
         self.update_all_button = QPushButton("Update Missing Data")
+        self.update_all_button.setProperty("role", "primary")
         self.cancel_updates_button = QPushButton("Cancel Updates")
         self.cancel_updates_button.setProperty("role", "warning")
         self.cancel_updates_button.setEnabled(False)
@@ -329,36 +332,33 @@ class MaintenanceUpdatesPanel(QFrame):
 
         self.hltb_review_button.setEnabled(available and not self._busy)
 
-    def set_busy(
-        self,
-        busy,
-    ):
-        self._busy = busy
-        enabled = not busy
+    def mark_cancel_pending(self):
+        """Prevent repeat cancellation while a running update winds down."""
+        if not self._update_running or self._cancel_pending:
+            return False
+        self._cancel_pending = True
+        self.cancel_updates_button.setEnabled(False)
+        return True
+
+    def set_busy(self, busy, *, update_running=False):
+        self._busy = bool(busy)
+        self._update_running = bool(update_running)
+        if not self._update_running:
+            self._cancel_pending = False
+        enabled = not self._busy
 
         self.update_all_button.setEnabled(enabled)
-
         self.library_button.setEnabled(enabled)
-
         self.steam_classification_button.setEnabled(enabled)
-
         self.hltb_refresh_button.setEnabled(enabled)
         self.hltb_refresh_count.setEnabled(enabled)
-
         self.metadata_refresh_button.setEnabled(enabled)
         self.metadata_refresh_count.setEnabled(enabled)
-
         self.achievement_refresh_button.setEnabled(enabled)
         self.steam_features_missing_button.setEnabled(enabled)
         self.steam_features_refresh_button.setEnabled(enabled)
-
         self.hltb_review_button.setEnabled(enabled and self._review_available)
 
-        self.cancel_updates_button.setEnabled(busy)
-
-        self.view_failures_button.setEnabled(
-            enabled and not self.view_failures_button.isHidden()
-        )
-        self.retry_failures_button.setEnabled(
-            enabled and not self.retry_failures_button.isHidden()
-        )
+        self.cancel_updates_button.setEnabled(self._update_running and not self._cancel_pending)
+        self.view_failures_button.setEnabled(enabled and not self.view_failures_button.isHidden())
+        self.retry_failures_button.setEnabled(enabled and not self.retry_failures_button.isHidden())

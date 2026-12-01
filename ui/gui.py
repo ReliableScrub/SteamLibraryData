@@ -59,7 +59,7 @@ from storage.settings import (
 from storage.settings import (
     set_steam_id as save_steam_id,
 )
-from ui.maintenance_tab import MaintenanceTab
+from ui.maintenance.tab import MaintenanceTab
 from ui.recommendations.tab import RecommendationsTab
 from ui.theme import apply_theme
 from ui.update_controller import UpdateController
@@ -403,10 +403,6 @@ class MainWindow(QMainWindow):
 
         self.contact_tab = self._create_contact_tab()
 
-        self.maintenance_tab.update_all_button.setProperty("role", "primary")
-        self.maintenance_tab.reset_database_button.setProperty("role", "danger")
-        self.maintenance_tab.remove_api_key_button.setProperty("role", "danger")
-
         self.tabs.addTab(self.library_tab, "Library")
         self.tabs.addTab(self.recommendations_tab, "Recommendations")
         self.tabs.addTab(self.maintenance_tab, "Maintenance")
@@ -422,88 +418,36 @@ class MainWindow(QMainWindow):
             self._recommendation_busy_changed
         )
 
-        self.maintenance_tab.library_button.clicked.connect(self.start_library_refresh)
+        # Maintenance owns its widgets; the main window handles its public actions.
+        self.maintenance_tab.library_refresh_requested.connect(self.start_library_refresh)
+        self.maintenance_tab.classification_refresh_requested.connect(self.start_steam_classification)
+        self.maintenance_tab.hltb_refresh_requested.connect(self.start_oldest_hltb_refresh)
+        self.maintenance_tab.hltb_review_requested.connect(self.library_tab.review_hltb_matches)
+        self.maintenance_tab.metadata_refresh_requested.connect(self.start_oldest_metadata_refresh)
+        self.maintenance_tab.achievements_refresh_requested.connect(self.start_changed_achievement_refresh)
+        self.maintenance_tab.steam_features_missing_requested.connect(self.start_missing_steam_features)
+        self.maintenance_tab.steam_features_refresh_requested.connect(self.start_oldest_steam_features)
+        self.maintenance_tab.missing_data_update_requested.connect(self.start_missing_data_update)
+        self.maintenance_tab.cancel_updates_requested.connect(self.cancel_updates)
+        self.maintenance_tab.view_failures_requested.connect(self.show_update_failures)
+        self.maintenance_tab.retry_failures_requested.connect(self.retry_failed_updates)
 
-        self.maintenance_tab.steam_classification_button.clicked.connect(
-            self.start_steam_classification
-        )
-
-        self.maintenance_tab.hltb_refresh_button.clicked.connect(
-            self.start_oldest_hltb_refresh
-        )
-
-        self.maintenance_tab.hltb_review_button.clicked.connect(
-            self.library_tab.review_hltb_matches
-        )
-
-        self.maintenance_tab.metadata_refresh_button.clicked.connect(
-            self.start_oldest_metadata_refresh
-        )
-
-        self.maintenance_tab.achievement_refresh_button.clicked.connect(
-            self.start_changed_achievement_refresh
-        )
-
-        self.maintenance_tab.steam_features_missing_button.clicked.connect(
-            self.start_missing_steam_features
-        )
-        self.maintenance_tab.steam_features_refresh_button.clicked.connect(
-            self.start_oldest_steam_features
-        )
-
-        self.maintenance_tab.update_all_button.clicked.connect(
-            self.start_missing_data_update
-        )
-
-        self.maintenance_tab.cancel_updates_button.clicked.connect(self.cancel_updates)
-
-        self.maintenance_tab.view_failures_button.clicked.connect(
-            self.show_update_failures
-        )
-
-        self.maintenance_tab.retry_failures_button.clicked.connect(
-            self.retry_failed_updates
-        )
-
-        self.maintenance_tab.change_steam_id_button.clicked.connect(
-            self.change_steam_id
-        )
-
-        self.maintenance_tab.change_api_key_button.clicked.connect(self.change_api_key)
-
-        self.maintenance_tab.remove_api_key_button.clicked.connect(self.remove_api_key)
-
+        self.maintenance_tab.change_steam_id_requested.connect(self.change_steam_id)
+        self.maintenance_tab.change_api_key_requested.connect(self.change_api_key)
+        self.maintenance_tab.remove_api_key_requested.connect(self.remove_api_key)
         self.library_tab.help_faq_requested.connect(self.show_help_faq)
         self.recommendations_tab.help_faq_button.clicked.connect(self.show_help_faq)
-        self.maintenance_tab.help_faq_button.clicked.connect(self.show_help_faq)
+        self.maintenance_tab.help_requested.connect(self.show_help_faq)
 
-        self.maintenance_tab.open_data_folder_button.clicked.connect(
-            self.open_data_folder
-        )
-        self.maintenance_tab.backup_database_button.clicked.connect(
-            self.backup_database
-        )
-        self.maintenance_tab.restore_database_button.clicked.connect(
-            self.restore_database
-        )
-        self.maintenance_tab.copy_diagnostics_button.clicked.connect(
-            self.copy_diagnostic_info
-        )
-        self.maintenance_tab.clear_images_button.clicked.connect(
-            self.clear_cached_images
-        )
-
-        self.maintenance_tab.reset_database_button.clicked.connect(self.reset_database)
-
-        self.maintenance_tab.appearance_combo.currentTextChanged.connect(
-            self.change_appearance
-        )
-        self.maintenance_tab.startup_refresh_library_checkbox.toggled.connect(
-            self.change_startup_refresh_library
-        )
-        self.maintenance_tab.startup_update_missing_data_checkbox.toggled.connect(
-            self.change_startup_update_missing_data
-        )
+        self.maintenance_tab.open_data_folder_requested.connect(self.open_data_folder)
+        self.maintenance_tab.backup_database_requested.connect(self.backup_database)
+        self.maintenance_tab.restore_database_requested.connect(self.restore_database)
+        self.maintenance_tab.copy_diagnostics_requested.connect(self.copy_diagnostic_info)
+        self.maintenance_tab.clear_images_requested.connect(self.clear_cached_images)
+        self.maintenance_tab.reset_database_requested.connect(self.reset_database)
+        self.maintenance_tab.appearance_changed.connect(self.change_appearance)
+        self.maintenance_tab.startup_refresh_library_changed.connect(self.change_startup_refresh_library)
+        self.maintenance_tab.startup_update_missing_data_changed.connect(self.change_startup_update_missing_data)
 
     def _bind_update_controller(self):
         self.update_controller.status_changed.connect(self.maintenance_tab.set_status)
@@ -530,16 +474,24 @@ class MainWindow(QMainWindow):
 
         self.update_controller.item_failed.connect(LOGGER.warning)
 
+    def _sync_maintenance_operation_states(self, update_running=None, recommendations_running=None):
+        if update_running is None:
+            update_running = self.update_controller.is_running()
+        if recommendations_running is None:
+            recommendations_running = self.recommendations_tab.recommendation_build_running()
+        self.maintenance_tab.set_operation_states(
+            update_running=update_running,
+            recommendations_running=recommendations_running,
+        )
+
     def _update_busy_state(self, busy):
         self.recommendations_tab.set_update_busy(busy)
-        self.maintenance_tab.set_busy(
-            busy or self.recommendations_tab.recommendation_build_running()
-        )
+        self._sync_maintenance_operation_states(update_running=busy)
         if not busy:
             self._queue_auto_rebuild_recommendations()
 
     def _recommendation_busy_changed(self, busy):
-        self.maintenance_tab.set_busy(busy or self.update_controller.is_running())
+        self._sync_maintenance_operation_states(recommendations_running=busy)
         if busy:
             # A manual or automatic build consumes the pending changes.
             # Changes made during that build mark the state dirty again.
@@ -899,7 +851,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Retry Failed", "No retryable failures remain.")
 
     def cancel_updates(self):
-        self.maintenance_tab.cancel_updates_button.setEnabled(False)
+        self.maintenance_tab.mark_cancel_pending()
         self.update_controller.cancel()
 
     def get_steam_id(self):
@@ -1098,10 +1050,7 @@ class MainWindow(QMainWindow):
         try:
             set_startup_refresh_library(enabled)
         except OSError as error:
-            checkbox = self.maintenance_tab.startup_refresh_library_checkbox
-            checkbox.blockSignals(True)
-            checkbox.setChecked(self.startup_refresh_library)
-            checkbox.blockSignals(False)
+            self.maintenance_tab.set_startup_refresh_library(self.startup_refresh_library)
             QMessageBox.warning(self, "Startup Preferences", f"Could not save preference: {error}")
             return
         self.startup_refresh_library = bool(enabled)
@@ -1110,10 +1059,7 @@ class MainWindow(QMainWindow):
         try:
             set_startup_update_missing_data(enabled)
         except OSError as error:
-            checkbox = self.maintenance_tab.startup_update_missing_data_checkbox
-            checkbox.blockSignals(True)
-            checkbox.setChecked(self.startup_update_missing_data)
-            checkbox.blockSignals(False)
+            self.maintenance_tab.set_startup_update_missing_data(self.startup_update_missing_data)
             QMessageBox.warning(self, "Startup Preferences", f"Could not save preference: {error}")
             return
         self.startup_update_missing_data = bool(enabled)

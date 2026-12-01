@@ -35,6 +35,7 @@ class MaintenanceSettingsPanel(QWidget):
 
         self.change_api_key_button = QPushButton("Change Steam Web API Key")
         self.remove_api_key_button = QPushButton("Remove Stored API Key")
+        self.remove_api_key_button.setProperty("role", "danger")
 
         self.set_api_key_configured(api_key_configured)
 
@@ -92,6 +93,7 @@ class MaintenanceSettingsPanel(QWidget):
         )
 
         self.reset_database_button = QPushButton("Reset Local Database")
+        self.reset_database_button.setProperty("role", "danger")
 
     def _create_layout(self):
         layout = QVBoxLayout(self)
@@ -207,6 +209,20 @@ class MaintenanceSettingsPanel(QWidget):
             self.remove_api_key_button.setEnabled(
                 self._api_key_configured and not self._busy
             )
+
+    @staticmethod
+    def _set_checked_without_signal(checkbox, enabled):
+        previous = checkbox.blockSignals(True)
+        try:
+            checkbox.setChecked(bool(enabled))
+        finally:
+            checkbox.blockSignals(previous)
+
+    def set_startup_refresh_library(self, enabled):
+        self._set_checked_without_signal(self.startup_refresh_library_checkbox, enabled)
+
+    def set_startup_update_missing_data(self, enabled):
+        self._set_checked_without_signal(self.startup_update_missing_data_checkbox, enabled)
 
     def set_database_operation_busy(self, busy):
         self._database_operation_busy = bool(busy)

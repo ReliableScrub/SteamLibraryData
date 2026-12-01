@@ -16,7 +16,7 @@ from game import Game
 from storage import database, settings
 import ui.recommendations.tab as recommendations_module
 from ui.gui import MainWindow
-from ui.maintenance_tab import MaintenanceTab
+from ui.maintenance.tab import MaintenanceTab
 from ui.recommendations.tab import RecommendationsTab
 from ui.update_controller import UpdateController
 
@@ -295,9 +295,9 @@ def test_maintenance_uses_refresh_workflow_not_old_next_five_buttons(maintenance
     assert not hasattr(maintenance_tab, "metadata_button")
     assert not hasattr(maintenance_tab, "achievement_button")
 
-    assert maintenance_tab.hltb_refresh_button.text() == "Refresh Oldest"
-    assert maintenance_tab.metadata_refresh_button.text() == "Refresh Oldest"
-    assert maintenance_tab.achievement_refresh_button.text() == "Refresh Changed"
+    assert maintenance_tab.updates.hltb_refresh_button.text() == "Refresh Oldest"
+    assert maintenance_tab.updates.metadata_refresh_button.text() == "Refresh Oldest"
+    assert maintenance_tab.updates.achievement_refresh_button.text() == "Refresh Changed"
 
 
 @pytest.mark.parametrize(
@@ -314,45 +314,45 @@ def test_maintenance_uses_refresh_workflow_not_old_next_five_buttons(maintenance
 )
 def test_maintenance_refresh_limits(maintenance_tab, control, value, expected):
     if control == "hltb":
-        maintenance_tab.hltb_refresh_count.setCurrentText(value)
+        maintenance_tab.updates.hltb_refresh_count.setCurrentText(value)
         assert maintenance_tab.hltb_refresh_limit() == expected
     else:
-        maintenance_tab.metadata_refresh_count.setCurrentText(value)
+        maintenance_tab.updates.metadata_refresh_count.setCurrentText(value)
         assert maintenance_tab.metadata_refresh_limit() == expected
 
 
 def test_maintenance_busy_state_toggles_actions(maintenance_tab):
     maintenance_tab.set_review_available(True)
-    maintenance_tab.set_busy(True)
+    maintenance_tab.set_operation_states(True)
 
     disabled = [
-        maintenance_tab.update_all_button,
-        maintenance_tab.library_button,
-        maintenance_tab.steam_classification_button,
-        maintenance_tab.hltb_refresh_button,
-        maintenance_tab.hltb_refresh_count,
-        maintenance_tab.metadata_refresh_button,
-        maintenance_tab.metadata_refresh_count,
-        maintenance_tab.achievement_refresh_button,
-        maintenance_tab.hltb_review_button,
+        maintenance_tab.updates.update_all_button,
+        maintenance_tab.updates.library_button,
+        maintenance_tab.updates.steam_classification_button,
+        maintenance_tab.updates.hltb_refresh_button,
+        maintenance_tab.updates.hltb_refresh_count,
+        maintenance_tab.updates.metadata_refresh_button,
+        maintenance_tab.updates.metadata_refresh_count,
+        maintenance_tab.updates.achievement_refresh_button,
+        maintenance_tab.updates.hltb_review_button,
     ]
 
     assert all(not widget.isEnabled() for widget in disabled)
-    assert maintenance_tab.cancel_updates_button.isEnabled()
+    assert maintenance_tab.updates.cancel_updates_button.isEnabled()
 
-    maintenance_tab.set_busy(False)
+    maintenance_tab.set_operation_states(False)
 
     assert all(widget.isEnabled() for widget in disabled)
-    assert not maintenance_tab.cancel_updates_button.isEnabled()
+    assert not maintenance_tab.updates.cancel_updates_button.isEnabled()
 
 
 def test_failure_button_tracks_failure_availability(maintenance_tab):
     maintenance_tab.set_failures([])
 
-    assert maintenance_tab.view_failures_button.isHidden()
-    assert not maintenance_tab.view_failures_button.isEnabled()
-    assert maintenance_tab.retry_failures_button.isHidden()
-    assert not maintenance_tab.retry_failures_button.isEnabled()
+    assert maintenance_tab.updates.view_failures_button.isHidden()
+    assert not maintenance_tab.updates.view_failures_button.isEnabled()
+    assert maintenance_tab.updates.retry_failures_button.isHidden()
+    assert not maintenance_tab.updates.retry_failures_button.isEnabled()
 
     maintenance_tab.set_failures(
         [
@@ -369,13 +369,13 @@ def test_failure_button_tracks_failure_availability(maintenance_tab):
         ]
     )
 
-    assert not maintenance_tab.view_failures_button.isHidden()
-    assert maintenance_tab.view_failures_button.isEnabled()
-    assert maintenance_tab.view_failures_button.text() == "View Failures (2)"
+    assert not maintenance_tab.updates.view_failures_button.isHidden()
+    assert maintenance_tab.updates.view_failures_button.isEnabled()
+    assert maintenance_tab.updates.view_failures_button.text() == "View Failures (2)"
 
-    assert not maintenance_tab.retry_failures_button.isHidden()
-    assert maintenance_tab.retry_failures_button.isEnabled()
-    assert maintenance_tab.retry_failures_button.text() == "Retry Failed (1)"
+    assert not maintenance_tab.updates.retry_failures_button.isHidden()
+    assert maintenance_tab.updates.retry_failures_button.isEnabled()
+    assert maintenance_tab.updates.retry_failures_button.text() == "Retry Failed (1)"
 
 
 def test_main_window_bindings_do_not_reference_removed_buttons():
@@ -681,8 +681,8 @@ def test_main_window_keeps_steam_feature_actions(action):
 
 
 def test_maintenance_tab_has_steam_feature_buttons(maintenance_tab):
-    assert maintenance_tab.steam_features_missing_button is not None
-    assert maintenance_tab.steam_features_refresh_button is not None
+    assert maintenance_tab.updates.steam_features_missing_button is not None
+    assert maintenance_tab.updates.steam_features_refresh_button is not None
 
 
 def test_successful_library_refresh_preserves_local_fields(monkeypatch):
