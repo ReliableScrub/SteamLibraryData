@@ -1,4 +1,4 @@
-"""Read-only selection rules used by :class:`ui.update_controller.UpdateController`.
+"""Read-only selection rules used by :class:`ui.updates.controller.UpdateController`.
 
 This mixin has no independent task state or Qt signals. The main controller owns
 ``games`` and provides ``_classifier()``. The existing selection semantics are

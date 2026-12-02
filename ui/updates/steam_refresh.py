@@ -1,7 +1,7 @@
 """Steam classification and owned-library synchronization controllers.
 
 Kept independent from UpdateController orchestration. Storage persistence hooks
-allow the historical ``ui.update_controller`` entrypoint to remain patchable.
+allow the historical ``ui.updates.controller`` entrypoint to remain patchable.
 """
 
 from PySide6.QtCore import QObject, QThread, Signal

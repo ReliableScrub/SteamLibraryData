@@ -5,7 +5,7 @@ Tests do not start network workers or make Steam API requests.
 
 import pytest
 
-from ui.update_controller import UpdateController
+from ui.updates.controller import UpdateController
 
 
 @pytest.fixture

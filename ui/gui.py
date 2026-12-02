@@ -62,7 +62,7 @@ from storage.settings import (
 from ui.maintenance.tab import MaintenanceTab
 from ui.recommendations.tab import RecommendationsTab
 from ui.theme import apply_theme
-from ui.update_controller import UpdateController
+from ui.updates.controller import UpdateController
 from ui.window_state import restore_window_state, save_window_state
 from ui.library.tab import LibraryTab
 
@@ -223,6 +223,9 @@ class MainWindow(QMainWindow):
 
         self._bind_tabs()
         self._bind_update_controller()
+        self.update_controller.set_external_start_blocker(
+            self._other_operations_block_updates
+        )
         self.update_controller.refresh_statuses()
         QTimer.singleShot(0, self._start_local_install_scan)
 
@@ -275,11 +278,15 @@ class MainWindow(QMainWindow):
         self._queue_auto_rebuild_recommendations()
 
     def _queue_auto_rebuild_recommendations(self):
+        if self.close_after_updates_stop:
+            return
         if (self._recommendations_dirty
                 and self.tabs.currentWidget() is self.recommendations_tab):
             self._auto_rebuild_timer.start()
 
     def _try_auto_rebuild_recommendations(self):
+        if self.close_after_updates_stop:
+            return
         if not self._recommendations_dirty or self.tabs.currentWidget() is not self.recommendations_tab:
             return
         if (self.update_controller.is_running()
@@ -474,6 +481,16 @@ class MainWindow(QMainWindow):
 
         self.update_controller.item_failed.connect(LOGGER.warning)
 
+    def _other_operations_block_updates(self):
+        # Do not include the startup local-install scan here. It only collects
+        # local install state and normally overlaps the initial Steam refresh.
+        return (
+            self.close_after_updates_stop
+            or self._database_worker is not None
+            or self.library_tab.has_active_operations()
+            or self.recommendations_tab.recommendation_build_running()
+        )
+
     def _sync_maintenance_operation_states(self, update_running=None, recommendations_running=None):
         if update_running is None:
             update_running = self.update_controller.is_running()
@@ -500,7 +517,7 @@ class MainWindow(QMainWindow):
             self._queue_auto_rebuild_recommendations()
 
     def _start_local_install_scan(self):
-        if self.local_install_scan_worker is not None:
+        if self.close_after_updates_stop or self.local_install_scan_worker is not None:
             return
 
         worker = LocalInstallScanWorker()
@@ -1318,6 +1335,7 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event):
+        # Database backup/restore/reset operations must finish before closing.
         if self._database_worker is not None:
             event.ignore()
             return
@@ -1325,21 +1343,24 @@ class MainWindow(QMainWindow):
         if self.update_controller.is_running():
             if not self.close_after_updates_stop:
                 self.close_after_updates_stop = True
+                self._auto_rebuild_timer.stop()
                 self.update_controller.cancel()
 
             event.ignore()
-            QTimer.singleShot(
-                100,
-                self.close,
-            )
+            QTimer.singleShot(100, self.close)
             return
 
-        if self.recommendations_tab.recommendation_build_running():
+        if (
+            self.recommendations_tab.recommendation_build_running()
+            or self.library_tab.has_active_operations()
+            or self.local_install_scan_worker is not None
+        ):
+            # These jobs have no common cancellation API. Keep the Qt event
+            # loop alive until they finish, without launching new rebuilds.
+            self.close_after_updates_stop = True
+            self._auto_rebuild_timer.stop()
             event.ignore()
-            QTimer.singleShot(
-                100,
-                self.close,
-            )
+            QTimer.singleShot(100, self.close)
             return
 
         save_window_state(self)

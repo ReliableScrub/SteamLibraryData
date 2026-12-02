@@ -1,12 +1,12 @@
 """Regression checks for the UpdateController selection/batch extraction.
 
-No network workers are started. Keep the older ui.update_controller import usable.
+No network workers are started. Keep the older ui.updates.controller import usable.
 """
 
 import pytest
 
 from game import Game
-from ui.update_controller import (
+from ui.updates.controller import (
     SteamClassificationController,
     SteamLibraryRefreshController,
     UpdateController,

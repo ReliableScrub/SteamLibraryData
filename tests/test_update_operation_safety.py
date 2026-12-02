@@ -7,7 +7,7 @@ import pytest
 
 from ui.maintenance.tab import MaintenanceTab
 from ui.library.tab import LibraryTab
-from ui.update_controller import UpdateController
+from ui.updates.controller import UpdateController
 
 
 @pytest.fixture

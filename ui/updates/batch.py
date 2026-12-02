@@ -1,4 +1,4 @@
-"""Batch update execution for :class:`ui.update_controller.UpdateController`.
+"""Batch update execution for :class:`ui.updates.controller.UpdateController`.
 
 The main UpdateController remains the sole QObject and owns all mutable job state.
 This mixin creates the same workers and QThreads, with their original progress,

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QPushButton
 from ui.gui import MainWindow
 import sqlite3
 from game import Game
-from ui.update_controller import UpdateController
+from ui.updates.controller import UpdateController
 from ui.maintenance.tab import MaintenanceTab
 from PySide6.QtCore import Qt
 import ui.recommendations.tab as recommendations_module
@@ -32,7 +32,7 @@ def test_gui_and_library_tab_import_with_steam_features():
     _require_ui()
     from ui.library.tab import LibraryTab
     from ui.recommendations.tab import RecommendationsTab
-    from ui.update_controller import SteamLibraryRefreshController
+    from ui.updates.controller import SteamLibraryRefreshController
 
     assert LibraryTab is not None
     assert RecommendationsTab is not None
@@ -392,7 +392,7 @@ def test_eligible_missing_sources_still_count_as_missing_data(
 
 def test_library_refresh_failure_does_not_modify_live_game(monkeypatch):
     _require_ui()
-    import ui.update_controller as module
+    import ui.updates.controller as module
     existing = Game(101, "Original", 5)
     incoming = Game(101, "Changed", 100)
     controller = module.SteamLibraryRefreshController("dummy")
@@ -411,7 +411,7 @@ def test_library_refresh_failure_does_not_modify_live_game(monkeypatch):
 
 def test_successful_library_refresh_preserves_local_fields(monkeypatch):
     _require_ui()
-    import ui.update_controller as module
+    import ui.updates.controller as module
     old = Game(101, "Original", 5, manual_status="On Hold", genres=["RPG"])
     incoming = Game(101, "Updated Steam Name", 100)
     controller = module.SteamLibraryRefreshController("dummy")

@@ -7,7 +7,7 @@ signals but call worker run() synchronously, without creating a QThread.
 import pytest
 
 from game import Game
-from ui.update_controller import (
+from ui.updates.controller import (
     SteamClassificationController,
     SteamLibraryRefreshController,
     UpdateController,
@@ -128,7 +128,7 @@ def test_controller_records_exact_app_id_with_duplicate_names(qapp):
 
 
 def test_legacy_library_sync_monkeypatch_compatibility(monkeypatch, qapp):
-    import ui.update_controller as old_module
+    import ui.updates.controller as old_module
 
     game = Game(101, "Before", 3)
     new_game = Game(101, "After", 7)
