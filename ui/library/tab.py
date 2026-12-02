@@ -36,6 +36,7 @@ from ui.library.table import LibraryGameTable
 class LibraryTab(QWidget):
     data_changed = Signal()
     help_faq_requested = Signal()
+    operation_busy_changed = Signal(bool)
 
     def __init__(self, games, parent=None):
         super().__init__(parent)
@@ -52,6 +53,7 @@ class LibraryTab(QWidget):
         self._global_update_busy = False
         self._manual_hltb_busy = False
         self._manual_hltb_worker = None
+        self._external_operation_busy = False
 
         self.filters = LibraryFilterPanel(
             games, LIBRARY_DISPLAY_PRESETS, STEAM_FEATURE_GROUPS, self
@@ -227,6 +229,11 @@ class LibraryTab(QWidget):
     def _display_steam_type(self, game):
         return self.game_classifier.display_steam_type(game)
 
+    def set_external_operation_busy(self, busy):
+        """Block selected-game operations during rebuilds and database tasks."""
+        self._external_operation_busy = bool(busy)
+        self._update_selected_refresh_enabled()
+
     def _selected_batch_games(self, source, games):
         games = list(games)
 
@@ -238,6 +245,9 @@ class LibraryTab(QWidget):
         return games
 
     def _selected_batch_unavailable_reason(self, source, games):
+        if self._external_operation_busy:
+            return "Finish the current recommendation build or database operation first."
+
         if self._global_update_busy:
             return "Finish or cancel the current Maintenance update first."
 
@@ -486,7 +496,8 @@ class LibraryTab(QWidget):
 
         set_hltb_match_action = menu.addAction("Set HLTB Match...")
         set_hltb_match_action.setEnabled(
-            not self._global_update_busy
+            not self._external_operation_busy
+            and not self._global_update_busy
             and not self._selected_refresh_busy
             and not self._manual_hltb_busy
         )
@@ -884,6 +895,9 @@ class LibraryTab(QWidget):
         if self.selected_game is None:
             return "Select a game first."
 
+        if self._external_operation_busy:
+            return "Finish the current recommendation build or database operation first."
+
         if self._global_update_busy:
             return "Finish or cancel the current Maintenance update first."
 
@@ -959,6 +973,7 @@ class LibraryTab(QWidget):
     def _selected_refresh_busy_changed(self, busy):
         self._selected_refresh_busy = busy
         self._update_selected_refresh_enabled()
+        self.operation_busy_changed.emit(self.has_active_operations())
 
     def _global_update_busy_changed(self, busy):
         self._global_update_busy = busy
@@ -1003,6 +1018,7 @@ class LibraryTab(QWidget):
 
         manual_enabled = (
             self.selected_game is not None
+            and not self._external_operation_busy
             and not self._global_update_busy
             and not self._selected_refresh_busy
             and not self._manual_hltb_busy
@@ -1134,6 +1150,14 @@ class LibraryTab(QWidget):
         self._set_hltb_match_for_game(self.selected_game)
 
     def _set_hltb_match_for_game(self, game):
+        if self._external_operation_busy:
+            QMessageBox.information(
+                self,
+                "HLTB Match Unavailable",
+                "Finish the current recommendation build or database operation first.",
+            )
+            return
+
         if self._global_update_busy:
             QMessageBox.information(
                 self,
@@ -1169,6 +1193,7 @@ class LibraryTab(QWidget):
 
         self._manual_hltb_busy = True
         self._update_selected_refresh_enabled()
+        self.operation_busy_changed.emit(True)
 
         if self.selected_game is not None and self.selected_game.app_id == game.app_id:
             self.details.set_refresh_status(
@@ -1270,6 +1295,7 @@ class LibraryTab(QWidget):
         self._manual_hltb_worker = None
         self._manual_hltb_busy = False
         self._update_selected_refresh_enabled()
+        self.operation_busy_changed.emit(self.has_active_operations())
 
     def hideEvent(self, event):
         self.details.pause_trailer()
@@ -1343,6 +1369,7 @@ class LibraryTab(QWidget):
 
     def has_active_operations(self):
         return (
-            self._selected_refresh_controller.is_running()
+            self._selected_refresh_busy
+            or self._selected_refresh_controller.is_running()
             or self._manual_hltb_busy
         )

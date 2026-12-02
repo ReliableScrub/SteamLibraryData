@@ -169,9 +169,10 @@ class MaintenanceTab(QWidget):
     def set_review_available(self, available):
         self.updates.set_review_available(available)
 
-    def set_operation_states(self, update_running=False, recommendations_running=False):
-        """Disable conflicting actions; Cancel targets *only* a data update."""
-        general_busy = bool(update_running or recommendations_running)
+    def set_operation_states(self, update_running=False, recommendations_running=False,
+                             other_operations_running=False):
+        """Cancel applies only to updates, while other work disables conflicting actions."""
+        general_busy = bool(update_running or recommendations_running or other_operations_running)
         self.updates.set_busy(general_busy, update_running=bool(update_running))
         self.settings.set_busy(general_busy)
 

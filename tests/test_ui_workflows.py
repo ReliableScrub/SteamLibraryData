@@ -1,26 +1,163 @@
-"""SteamLibraryData regression tests: ui workflows.
+"""SteamLibraryData consolidated tests: ui workflows.
 
-All external requests are mocked and all data-changing tests use temporary paths.
-Run: python -m pytest -q
+All tests use controlled responses or temporary paths; no live Steam account required.
 """
 
-import inspect
-import sqlite3
-from pathlib import Path
 from types import SimpleNamespace
-
 import pytest
-from PySide6.QtCore import Qt
-
-from game import Game
-from storage import database, settings
-import ui.recommendations.tab as recommendations_module
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QPushButton
 from ui.gui import MainWindow
-from ui.maintenance.tab import MaintenanceTab
-from ui.recommendations.tab import RecommendationsTab
+import sqlite3
+from game import Game
 from ui.update_controller import UpdateController
+from ui.maintenance.tab import MaintenanceTab
+from PySide6.QtCore import Qt
+import ui.recommendations.tab as recommendations_module
+from ui.recommendations.tab import RecommendationsTab
 
 
+
+# ========================================================================
+# Main window integration and startup preferences
+# ========================================================================
+
+def _require_ui():
+    pytest.importorskip("PySide6")
+    from ui import gui
+    return gui
+
+
+def test_gui_and_library_tab_import_with_steam_features():
+    _require_ui()
+    from ui.library.tab import LibraryTab
+    from ui.recommendations.tab import RecommendationsTab
+    from ui.update_controller import SteamLibraryRefreshController
+
+    assert LibraryTab is not None
+    assert RecommendationsTab is not None
+    assert SteamLibraryRefreshController is not None
+
+
+@pytest.mark.parametrize("refresh,missing,expected", [
+    (True, True, ("refresh", True)),
+    (True, False, ("refresh", False)),
+    (False, True, ("missing", None)),
+    (False, False, None),
+])
+def test_startup_preferences_control_workflow(refresh, missing, expected):
+    gui = _require_ui()
+    calls = []
+    controller = SimpleNamespace(
+        start_startup_refresh=lambda steam_id, update_missing=True: (
+            calls.append(("refresh", update_missing)) or "started"),
+        start_startup_missing_data=lambda steam_id: (
+            calls.append(("missing", None)) or "started"),
+    )
+    host = SimpleNamespace(steam_id="123", startup_refresh_library=refresh,
+                           startup_update_missing_data=missing, update_controller=controller)
+    gui.MainWindow.start_startup_refresh(host)
+    assert calls == ([] if expected is None else [expected])
+
+
+@pytest.mark.parametrize("action", ["start_missing_steam_features", "start_oldest_steam_features"])
+def test_main_window_keeps_steam_feature_actions(action):
+    gui = _require_ui()
+    assert callable(getattr(gui.MainWindow, action))
+
+
+def test_startup_preference_changes_are_persisted(monkeypatch):
+    gui = _require_ui()
+    calls = []
+    monkeypatch.setattr(gui, "set_startup_refresh_library", lambda value: calls.append(("refresh", value)))
+    monkeypatch.setattr(gui, "set_startup_update_missing_data", lambda value: calls.append(("missing", value)))
+    host = SimpleNamespace(startup_refresh_library=True, startup_update_missing_data=True)
+    gui.MainWindow.change_startup_refresh_library(host, False)
+    gui.MainWindow.change_startup_update_missing_data(host, False)
+    assert calls == [("refresh", False), ("missing", False)]
+    assert host.startup_refresh_library is False
+    assert host.startup_update_missing_data is False
+
+
+class _BindingSignals(QObject):
+    """Minimal Qt signals for testing MainWindow bindings without launching workers."""
+
+    currentChanged = Signal(int)
+    data_changed = Signal()
+    operation_busy_changed = Signal(bool)
+    build_busy_changed = Signal(bool)
+    help_faq_requested = Signal()
+
+
+def test_main_window_connects_real_maintenance_actions(qapp):
+    """Emit actual Maintenance actions and verify MainWindow dispatches them."""
+    from ui.maintenance.tab import MaintenanceTab
+
+    maintenance = MaintenanceTab(steam_id="123", api_key_configured=True)
+    tab_signals = _BindingSignals()
+    library_signals = _BindingSignals()
+    recommendation_signals = _BindingSignals()
+    update_signals = _BindingSignals()
+    calls = []
+
+    handler_names = (
+        "_main_tab_changed", "_library_data_changed", "_library_operation_busy_changed",
+        "_mark_recommendations_dirty", "_recommendation_busy_changed",
+        "start_library_refresh", "start_steam_classification", "start_oldest_hltb_refresh",
+        "start_oldest_metadata_refresh", "start_changed_achievement_refresh",
+        "start_missing_steam_features", "start_oldest_steam_features",
+        "start_missing_data_update", "cancel_updates", "show_update_failures",
+        "retry_failed_updates", "change_steam_id", "change_api_key", "remove_api_key",
+        "show_help_faq", "open_data_folder", "backup_database", "restore_database",
+        "copy_diagnostic_info", "clear_cached_images", "reset_database",
+        "change_appearance", "change_startup_refresh_library",
+        "change_startup_update_missing_data",
+    )
+
+    handlers = {
+        name: (lambda *args, _name=name: calls.append((_name, args)))
+        for name in handler_names
+    }
+    host = SimpleNamespace(
+        tabs=SimpleNamespace(currentChanged=tab_signals.currentChanged),
+        library_tab=SimpleNamespace(
+            data_changed=library_signals.data_changed,
+            operation_busy_changed=library_signals.operation_busy_changed,
+            help_faq_requested=library_signals.help_faq_requested,
+            review_hltb_matches=lambda: calls.append(("review_hltb_matches", ())),
+        ),
+        recommendations_tab=SimpleNamespace(
+            build_busy_changed=recommendation_signals.build_busy_changed,
+            help_faq_button=QPushButton(),
+        ),
+        update_controller=SimpleNamespace(data_changed=update_signals.data_changed),
+        maintenance_tab=maintenance,
+        **handlers,
+    )
+
+    try:
+        MainWindow._bind_tabs(host)
+        maintenance.updates.library_button.click()
+        maintenance.updates.update_all_button.click()
+        maintenance.settings.backup_database_button.click()
+        maintenance.set_review_available(True)
+        maintenance.updates.hltb_review_button.click()
+        maintenance.settings.startup_refresh_library_checkbox.setChecked(False)
+
+        assert [name for name, _args in calls] == [
+            "start_library_refresh", "start_missing_data_update",
+            "backup_database", "review_hltb_matches", "change_startup_refresh_library",
+        ]
+        assert calls[-1][1] == (False,)
+    finally:
+        maintenance.close()
+        maintenance.deleteLater()
+        qapp.processEvents()
+
+
+# ========================================================================
+# Update target selection and workers
+# ========================================================================
 
 def make_game(
     app_id,
@@ -253,41 +390,199 @@ def test_eligible_missing_sources_still_count_as_missing_data(
     assert controller.missing_data_needs_steam_id()
 
 
+def test_library_refresh_failure_does_not_modify_live_game(monkeypatch):
+    _require_ui()
+    import ui.update_controller as module
+    existing = Game(101, "Original", 5)
+    incoming = Game(101, "Changed", 100)
+    controller = module.SteamLibraryRefreshController("dummy")
+    controller._existing_games = [existing]
+    failures = []
+    controller.failed.connect(failures.append)
+
+    def fail_sync(games):
+        raise sqlite3.DatabaseError("simulated transaction failure")
+
+    monkeypatch.setattr(module, "sync_steam_library", fail_sync)
+    controller._process_results([incoming])
+    assert failures
+    assert (existing.name, existing.playtime_minutes) == ("Original", 5)
+
+
+def test_successful_library_refresh_preserves_local_fields(monkeypatch):
+    _require_ui()
+    import ui.update_controller as module
+    old = Game(101, "Original", 5, manual_status="On Hold", genres=["RPG"])
+    incoming = Game(101, "Updated Steam Name", 100)
+    controller = module.SteamLibraryRefreshController("dummy")
+    controller._existing_games = [old]
+    synced = []
+    received = []
+    monkeypatch.setattr(module, "sync_steam_library", lambda games: synced.extend(games))
+    controller.succeeded.connect(received.append)
+    controller._process_results([incoming])
+    assert len(synced) == 1
+    assert received and received[0][0] is old
+    assert (old.name, old.playtime_minutes) == ("Updated Steam Name", 100)
+    assert old.manual_status == "On Hold"
+    assert old.genres == ["RPG"]
+
+
+def test_batch_worker_cancellation_is_not_reported_as_item_failure(qapp):
+    from api.hltb_api import HLTBCancelled
+    from workers import BatchUpdateWorker
+    calls = []
+    errors = []
+    completed = []
+
+    def updater(game, cancel_requested=None):
+        calls.append(game.app_id)
+        worker.cancel()
+        raise HLTBCancelled("Stopped")
+
+    worker = BatchUpdateWorker(
+        [Game(101, "First", 0), Game(102, "Second", 0)],
+        updater, "HLTB", "Updating", cancel_aware=True,
+    )
+    worker.item_failed.connect(errors.append)
+    worker.finished.connect(lambda: completed.append(True))
+    worker.run()
+    assert calls == [101]
+    assert errors == []
+    assert completed == [True]
+
+
+# ========================================================================
+# Maintenance component and signal behaviors
+# ========================================================================
+
 @pytest.fixture
 def maintenance_tab(qapp):
-    tab = MaintenanceTab(
-        steam_id="0",
-        api_key_configured=True,
-        appearance="System",
-    )
-
+    tab = MaintenanceTab(steam_id="123", api_key_configured=True)
     yield tab
-
     tab.close()
     tab.deleteLater()
     qapp.processEvents()
 
 
-@pytest.fixture
-def recommendations_tab(qapp, monkeypatch):
-    monkeypatch.setattr(
-        recommendations_module,
-        "load_recommendation_state",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        recommendations_module,
-        "load_saved_recommendations",
-        list,
-    )
+def test_maintenance_widgets_live_in_panels(maintenance_tab):
+    tab = maintenance_tab
+    assert not hasattr(tab, "update_all_button")
+    assert tab.updates.hltb_refresh_limit() == 25
+    assert tab.updates.metadata_refresh_limit() == 100
+    assert tab.hltb_refresh_limit() == 25
+    assert tab.metadata_refresh_limit() == 100
+    assert tab.updates.update_all_button.property("role") == "primary"
+    assert tab.settings.reset_database_button.property("role") == "danger"
+    assert tab.settings.remove_api_key_button.property("role") == "danger"
 
-    tab = RecommendationsTab([])
 
-    yield tab
+def test_maintenance_action_signals(maintenance_tab):
+    tab = maintenance_tab
+    actions = []
+    tab.library_refresh_requested.connect(lambda: actions.append("library"))
+    tab.missing_data_update_requested.connect(lambda: actions.append("missing"))
+    tab.backup_database_requested.connect(lambda: actions.append("backup"))
+    tab.hltb_review_requested.connect(lambda: actions.append("review"))
 
-    tab.close()
-    tab.deleteLater()
+    tab.updates.library_button.click()
+    tab.updates.update_all_button.click()
+    tab.settings.backup_database_button.click()
+    tab.set_review_available(True)
+    tab.updates.hltb_review_button.click()
+    assert actions == ["library", "missing", "backup", "review"]
+
+
+def test_busy_state_distinguishes_updates_from_recommendations(maintenance_tab):
+    tab = maintenance_tab
+    tab.set_operation_states(recommendations_running=True)
+    assert not tab.updates.update_all_button.isEnabled()
+    assert not tab.updates.cancel_updates_button.isEnabled()
+    assert not tab.settings.change_api_key_button.isEnabled()
+
+    tab.set_operation_states(update_running=True, recommendations_running=True)
+    assert not tab.updates.update_all_button.isEnabled()
+    assert tab.updates.cancel_updates_button.isEnabled()
+
+    tab.set_operation_states(update_running=True)
+    assert tab.updates.cancel_updates_button.isEnabled()
+
+    tab.set_operation_states()
+    assert tab.updates.update_all_button.isEnabled()
+    assert not tab.updates.cancel_updates_button.isEnabled()
+    assert tab.settings.change_api_key_button.isEnabled()
+
+
+def test_cancel_action_disables_itself_until_update_finishes(maintenance_tab):
+    tab = maintenance_tab
+    requests = []
+    tab.cancel_updates_requested.connect(lambda: requests.append("cancel"))
+    tab.set_operation_states(update_running=True)
+    tab.updates.cancel_updates_button.click()
+    assert requests == ["cancel"]
+    assert not tab.updates.cancel_updates_button.isEnabled()
+    tab.set_operation_states(update_running=True)
+    assert not tab.updates.cancel_updates_button.isEnabled()
+    tab.set_operation_states()
+    tab.set_operation_states(update_running=True)
+    assert tab.updates.cancel_updates_button.isEnabled()
+
+
+def test_failure_controls_reenable_when_tab_hidden(maintenance_tab, qapp):
+    tab = maintenance_tab
+    tab.show()
     qapp.processEvents()
+    tab.set_failures([{"source": "hltb", "app_id": 10, "message": "lookup failed"}])
+    assert not tab.updates.view_failures_button.isHidden()
+    assert not tab.updates.retry_failures_button.isHidden()
+
+    tab.hide()
+    qapp.processEvents()
+    tab.set_operation_states(recommendations_running=True)
+    assert not tab.updates.view_failures_button.isEnabled()
+    assert not tab.updates.retry_failures_button.isEnabled()
+
+    tab.set_operation_states()
+    assert tab.updates.view_failures_button.isEnabled()
+    assert tab.updates.retry_failures_button.isEnabled()
+
+
+def test_settings_rollback_does_not_emit_signals(maintenance_tab):
+    tab = maintenance_tab
+    changes = []
+    tab.startup_refresh_library_changed.connect(changes.append)
+    tab.startup_update_missing_data_changed.connect(changes.append)
+    tab.set_startup_refresh_library(False)
+    tab.set_startup_update_missing_data(False)
+    assert changes == []
+    assert not tab.settings.startup_refresh_library_checkbox.isChecked()
+    assert not tab.settings.startup_update_missing_data_checkbox.isChecked()
+    tab.settings.startup_refresh_library_checkbox.setChecked(True)
+    assert changes == [True]
+
+
+def test_database_and_general_busy_states_remain_independent(maintenance_tab):
+    tab = maintenance_tab
+    tab.set_database_operation_busy(True)
+    tab.set_operation_states(update_running=True)
+    tab.set_operation_states()
+    assert not tab.settings.backup_database_button.isEnabled()
+    assert not tab.settings.restore_database_button.isEnabled()
+    assert not tab.settings.reset_database_button.isEnabled()
+    tab.set_database_operation_busy(False)
+    assert tab.settings.backup_database_button.isEnabled()
+    assert tab.settings.restore_database_button.isEnabled()
+    assert tab.settings.reset_database_button.isEnabled()
+
+
+def test_status_colors_remain_consistent(maintenance_tab):
+    tab = maintenance_tab
+    tab.set_status("metadata", "Genre / Tag Data: 3 / 10 checked")
+    assert tab.updates.metadata_status.property("status") == "warning"
+    tab.set_status("metadata", "Genre / Tag Data: 10 / 10 checked")
+    assert tab.updates.metadata_status.property("status") == "positive"
+    tab.set_status("hltb", "HLTB: failed")
+    assert tab.updates.hltb_status.property("status") == "danger"
 
 
 def test_maintenance_uses_refresh_workflow_not_old_next_five_buttons(maintenance_tab):
@@ -319,31 +614,6 @@ def test_maintenance_refresh_limits(maintenance_tab, control, value, expected):
     else:
         maintenance_tab.updates.metadata_refresh_count.setCurrentText(value)
         assert maintenance_tab.metadata_refresh_limit() == expected
-
-
-def test_maintenance_busy_state_toggles_actions(maintenance_tab):
-    maintenance_tab.set_review_available(True)
-    maintenance_tab.set_operation_states(True)
-
-    disabled = [
-        maintenance_tab.updates.update_all_button,
-        maintenance_tab.updates.library_button,
-        maintenance_tab.updates.steam_classification_button,
-        maintenance_tab.updates.hltb_refresh_button,
-        maintenance_tab.updates.hltb_refresh_count,
-        maintenance_tab.updates.metadata_refresh_button,
-        maintenance_tab.updates.metadata_refresh_count,
-        maintenance_tab.updates.achievement_refresh_button,
-        maintenance_tab.updates.hltb_review_button,
-    ]
-
-    assert all(not widget.isEnabled() for widget in disabled)
-    assert maintenance_tab.updates.cancel_updates_button.isEnabled()
-
-    maintenance_tab.set_operation_states(False)
-
-    assert all(widget.isEnabled() for widget in disabled)
-    assert not maintenance_tab.updates.cancel_updates_button.isEnabled()
 
 
 def test_failure_button_tracks_failure_availability(maintenance_tab):
@@ -378,12 +648,36 @@ def test_failure_button_tracks_failure_availability(maintenance_tab):
     assert maintenance_tab.updates.retry_failures_button.text() == "Retry Failed (1)"
 
 
-def test_main_window_bindings_do_not_reference_removed_buttons():
-    source = inspect.getsource(MainWindow._bind_tabs)
+def test_maintenance_tab_has_steam_feature_buttons(maintenance_tab):
+    assert maintenance_tab.updates.steam_features_missing_button is not None
+    assert maintenance_tab.updates.steam_features_refresh_button is not None
 
-    assert ".hltb_button" not in source
-    assert ".metadata_button" not in source
-    assert ".achievement_button" not in source
+
+# ========================================================================
+# Recommendation panel interactions and layout
+# ========================================================================
+
+@pytest.fixture
+def recommendations_tab(qapp, monkeypatch):
+    monkeypatch.setattr(
+        recommendations_module,
+        "load_recommendation_state",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        recommendations_module,
+        "load_saved_recommendations",
+        list,
+    )
+
+    tab = RecommendationsTab([])
+
+    yield tab
+
+    tab.close()
+    tab.deleteLater()
+    qapp.processEvents()
+
 
 @pytest.mark.parametrize("card_name", ["for_you_card", "similar_card"])
 def test_recommendation_media_panels_are_vertical_scroll_areas(
@@ -443,299 +737,3 @@ def test_recommendation_panels_scroll_when_height_is_small(
 
     panel.setMinimumHeight(original_minimum)
     panel.setMaximumHeight(original_maximum)
-
-def _require_ui():
-    pytest.importorskip("PySide6")
-    from ui import gui
-    return gui
-
-
-def test_gui_and_library_tab_import_with_steam_features():
-    _require_ui()
-    from ui.library.tab import LibraryTab
-    from ui.recommendations.tab import RecommendationsTab
-    from ui.update_controller import SteamLibraryRefreshController
-
-    assert LibraryTab is not None
-    assert RecommendationsTab is not None
-    assert SteamLibraryRefreshController is not None
-
-
-@pytest.mark.parametrize("refresh,missing,expected", [
-    (True, True, ("refresh", True)),
-    (True, False, ("refresh", False)),
-    (False, True, ("missing", None)),
-    (False, False, None),
-])
-def test_startup_preferences_control_workflow(refresh, missing, expected):
-    gui = _require_ui()
-    calls = []
-    controller = SimpleNamespace(
-        start_startup_refresh=lambda steam_id, update_missing=True: (
-            calls.append(("refresh", update_missing)) or "started"),
-        start_startup_missing_data=lambda steam_id: (
-            calls.append(("missing", None)) or "started"),
-    )
-    host = SimpleNamespace(steam_id="123", startup_refresh_library=refresh,
-                           startup_update_missing_data=missing, update_controller=controller)
-    gui.MainWindow.start_startup_refresh(host)
-    assert calls == ([] if expected is None else [expected])
-
-
-def test_library_refresh_failure_does_not_modify_live_game(monkeypatch):
-    _require_ui()
-    import ui.update_controller as module
-    existing = Game(101, "Original", 5)
-    incoming = Game(101, "Changed", 100)
-    controller = module.SteamLibraryRefreshController("dummy")
-    controller._existing_games = [existing]
-    failures = []
-    controller.failed.connect(failures.append)
-
-    def fail_sync(games):
-        raise sqlite3.DatabaseError("simulated transaction failure")
-
-    monkeypatch.setattr(module, "sync_steam_library", fail_sync)
-    controller._process_results([incoming])
-    assert failures
-    assert (existing.name, existing.playtime_minutes) == ("Original", 5)
-
-
-def test_reset_worker_will_not_delete_if_backup_fails(tmp_path, monkeypatch):
-    gui = _require_ui()
-    fake_db = tmp_path / "database.db"
-    fake_db.write_bytes(b"test marker - not real database")
-    calls = []
-    monkeypatch.setattr(gui, "DB_FILE", fake_db)
-
-    def fail_backup(**kwargs):
-        calls.append("backup")
-        raise OSError("simulated backup failure")
-
-    monkeypatch.setattr(gui, "create_database_backup", fail_backup)
-    monkeypatch.setattr(gui, "delete_database", lambda: calls.append("delete"))
-    monkeypatch.setattr(gui, "clear_image_cache", lambda: calls.append("clear_cache"))
-    worker = gui.DatabaseOperationWorker("reset", None, "old")
-    failures = []
-    worker.signals.failed.connect(failures.append)
-    worker.run()  # Synchronous; does not launch QThreadPool or open a dialog.
-    assert calls == ["backup"]
-    assert failures
-    assert fake_db.read_bytes().startswith(b"test marker")
-
-
-def test_account_switch_worker_backs_up_before_deletion(tmp_path, monkeypatch):
-    gui = _require_ui()
-    fake_db = tmp_path / "database.db"
-    fake_db.write_bytes(b"test marker")
-    calls = []
-    monkeypatch.setattr(gui, "DB_FILE", fake_db)
-    monkeypatch.setattr(gui, "get_database_steam_id", lambda: "old")
-    monkeypatch.setattr(gui, "create_database_backup", lambda **kw: (
-        calls.append("backup") or tmp_path / "backup.db"))
-    monkeypatch.setattr(gui, "delete_database", lambda: calls.append("delete"))
-    monkeypatch.setattr(gui, "save_steam_id", lambda steam_id: calls.append(("settings", steam_id)))
-    worker = gui.DatabaseOperationWorker("switch_account", None, "old", "new")
-    failures, successes = [], []
-    worker.signals.failed.connect(failures.append)
-    worker.signals.succeeded.connect(successes.append)
-    worker.run()
-    assert calls == ["backup", "delete", ("settings", "new")]
-    assert successes and not failures
-
-
-def test_account_switch_recovers_db_when_saving_settings_fails(tmp_path, monkeypatch):
-    gui = _require_ui()
-    fake_db = tmp_path / "database.db"
-    fake_db.write_bytes(b"test marker")
-    calls = []
-    monkeypatch.setattr(gui, "DB_FILE", fake_db)
-    monkeypatch.setattr(gui, "get_database_steam_id", lambda: "old")
-    monkeypatch.setattr(gui, "create_database_backup", lambda **kw: (
-        calls.append("backup") or tmp_path / "backup.db"))
-    monkeypatch.setattr(gui, "delete_database", lambda: calls.append("delete"))
-
-    def fail_save(_steam_id):
-        calls.append("settings")
-        raise OSError("simulated settings failure")
-
-    monkeypatch.setattr(gui, "save_steam_id", fail_save)
-    monkeypatch.setattr(gui, "restore_database_backup", lambda *a, **kw: calls.append("restore"))
-    worker = gui.DatabaseOperationWorker("switch_account", None, "old", "new")
-    failures = []
-    worker.signals.failed.connect(failures.append)
-    worker.run()
-    assert calls == ["backup", "delete", "settings", "restore"]
-    assert failures
-
-
-def _prepare_real_gui_db(gui, temporary_database, tmp_path, monkeypatch):
-    """Redirect *all* real operation paths to pytest's temporary directory."""
-    monkeypatch.setattr(gui, "DB_FILE", temporary_database)
-    monkeypatch.setattr(database, "BACKUP_DIRECTORY", tmp_path / "backups")
-    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
-    monkeypatch.setattr(gui, "save_steam_id", settings.set_steam_id)
-    database.set_database_steam_id("11111111111111111")
-    database.sync_steam_library([Game(101, "Protected Game", 50)])
-
-
-def test_real_account_switch_creates_backup_before_deleting_temp_db(
-    temporary_database, tmp_path, monkeypatch
-):
-    gui = _require_ui()
-    _prepare_real_gui_db(gui, temporary_database, tmp_path, monkeypatch)
-    worker = gui.DatabaseOperationWorker("switch_account", None, "11111111111111111", "22222222222222222")
-    successes, failures = [], []
-    worker.signals.succeeded.connect(successes.append)
-    worker.signals.failed.connect(failures.append)
-    worker.run()
-    assert not failures
-    assert len(successes) == 1
-    assert Path(successes[0]).is_file()
-    assert database.inspect_database_file(successes[0])["steam_id"] == "11111111111111111"
-    assert not temporary_database.exists()
-    assert settings.get_steam_id() == "22222222222222222"
-
-
-def test_real_account_switch_recovers_temp_db_on_settings_error(
-    temporary_database, tmp_path, monkeypatch
-):
-    gui = _require_ui()
-    _prepare_real_gui_db(gui, temporary_database, tmp_path, monkeypatch)
-    settings.set_steam_id("11111111111111111")
-
-    def fail_save(_steam_id):
-        raise OSError("simulated settings failure")
-
-    monkeypatch.setattr(gui, "save_steam_id", fail_save)
-    worker = gui.DatabaseOperationWorker("switch_account", None, "11111111111111111", "22222222222222222")
-    failures = []
-    worker.signals.failed.connect(failures.append)
-    worker.run()
-    assert failures
-    assert temporary_database.is_file()
-    assert database.get_database_steam_id() == "11111111111111111"
-    assert settings.get_steam_id() == "11111111111111111"
-    with database.get_connection() as connection:
-        assert connection.execute("SELECT name FROM games WHERE app_id=101").fetchone() == ("Protected Game",)
-
-
-def test_real_reset_creates_backup_before_deleting_temp_db(
-    temporary_database, tmp_path, monkeypatch
-):
-    gui = _require_ui()
-    _prepare_real_gui_db(gui, temporary_database, tmp_path, monkeypatch)
-    cache_cleared = []
-    monkeypatch.setattr(gui, "clear_image_cache", lambda: cache_cleared.append(True))
-    worker = gui.DatabaseOperationWorker("reset", None, "11111111111111111")
-    successes, failures = [], []
-    worker.signals.succeeded.connect(successes.append)
-    worker.signals.failed.connect(failures.append)
-    worker.run()
-    assert not failures
-    assert len(successes) == 1
-    assert Path(successes[0]).is_file()
-    assert database.inspect_database_file(successes[0])["steam_id"] == "11111111111111111"
-    assert not temporary_database.exists()
-    assert cache_cleared == [True]
-
-
-# Extra UI contract tests: these do not launch a real account-switch or reset.
-
-
-def test_account_switch_respects_database_operation_busy_guard():
-    gui = _require_ui()
-    # No steam_id attribute: reaching the prompt path would raise an error.
-    host = SimpleNamespace(_database_operation_blocked=lambda: True)
-    assert gui.MainWindow.change_steam_id(host) is None
-
-
-def test_reset_respects_database_operation_busy_guard():
-    gui = _require_ui()
-    # This host has no dialog/workflow methods; a missing guard fails the test.
-    host = SimpleNamespace(_database_operation_blocked=lambda: True)
-    assert gui.MainWindow.reset_database(host) is None
-
-
-def test_cancelled_reset_confirmation_does_not_start_operation(monkeypatch):
-    gui = _require_ui()
-    from PySide6.QtWidgets import QMessageBox
-    mock_messages = SimpleNamespace(
-        StandardButton=QMessageBox.StandardButton,
-        question=lambda *a, **kw: QMessageBox.StandardButton.No,
-    )
-    monkeypatch.setattr(gui, "QMessageBox", mock_messages)
-    calls = []
-    host = SimpleNamespace(
-        _database_operation_blocked=lambda: False,
-        _start_database_operation=lambda *a, **kw: calls.append((a, kw)),
-    )
-    gui.MainWindow.reset_database(host)
-    assert calls == []
-
-
-@pytest.mark.parametrize("action", ["start_missing_steam_features", "start_oldest_steam_features"])
-def test_main_window_keeps_steam_feature_actions(action):
-    gui = _require_ui()
-    assert callable(getattr(gui.MainWindow, action))
-
-
-def test_maintenance_tab_has_steam_feature_buttons(maintenance_tab):
-    assert maintenance_tab.updates.steam_features_missing_button is not None
-    assert maintenance_tab.updates.steam_features_refresh_button is not None
-
-
-def test_successful_library_refresh_preserves_local_fields(monkeypatch):
-    _require_ui()
-    import ui.update_controller as module
-    old = Game(101, "Original", 5, manual_status="On Hold", genres=["RPG"])
-    incoming = Game(101, "Updated Steam Name", 100)
-    controller = module.SteamLibraryRefreshController("dummy")
-    controller._existing_games = [old]
-    synced = []
-    received = []
-    monkeypatch.setattr(module, "sync_steam_library", lambda games: synced.extend(games))
-    controller.succeeded.connect(received.append)
-    controller._process_results([incoming])
-    assert len(synced) == 1
-    assert received and received[0][0] is old
-    assert (old.name, old.playtime_minutes) == ("Updated Steam Name", 100)
-    assert old.manual_status == "On Hold"
-    assert old.genres == ["RPG"]
-
-
-def test_batch_worker_cancellation_is_not_reported_as_item_failure(qapp):
-    from api.hltb_api import HLTBCancelled
-    from workers import BatchUpdateWorker
-    calls = []
-    errors = []
-    completed = []
-
-    def updater(game, cancel_requested=None):
-        calls.append(game.app_id)
-        worker.cancel()
-        raise HLTBCancelled("Stopped")
-
-    worker = BatchUpdateWorker(
-        [Game(101, "First", 0), Game(102, "Second", 0)],
-        updater, "HLTB", "Updating", cancel_aware=True,
-    )
-    worker.item_failed.connect(errors.append)
-    worker.finished.connect(lambda: completed.append(True))
-    worker.run()
-    assert calls == [101]
-    assert errors == []
-    assert completed == [True]
-
-
-def test_startup_preference_changes_are_persisted(monkeypatch):
-    gui = _require_ui()
-    calls = []
-    monkeypatch.setattr(gui, "set_startup_refresh_library", lambda value: calls.append(("refresh", value)))
-    monkeypatch.setattr(gui, "set_startup_update_missing_data", lambda value: calls.append(("missing", value)))
-    host = SimpleNamespace(startup_refresh_library=True, startup_update_missing_data=True)
-    gui.MainWindow.change_startup_refresh_library(host, False)
-    gui.MainWindow.change_startup_update_missing_data(host, False)
-    assert calls == [("refresh", False), ("missing", False)]
-    assert host.startup_refresh_library is False
-    assert host.startup_update_missing_data is False

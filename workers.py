@@ -192,6 +192,7 @@ class AchievementUpdateWorker(QObject):
     status_changed = Signal(str)
     progress_changed = Signal(int, int)
     item_failed = Signal(str)
+    item_failed_detail = Signal(object, str)  # app_id (or None for global errors), message
     finished = Signal()
 
     def __init__(
@@ -242,19 +243,23 @@ class AchievementUpdateWorker(QObject):
                 SteamApiError,
             ) as error:
                 if not self._cancel_requested.is_set():
-                    self.item_failed.emit(
+                    message = (
                         f"{self.task_name} could not load Steam "
                         f"achievement totals: {_format_worker_error(error)}"
                     )
+                    self.item_failed.emit(message)
+                    self.item_failed_detail.emit(None, message)
 
                 return
 
             except Exception as error:  # noqa: BLE001
                 if not self._cancel_requested.is_set():
-                    self.item_failed.emit(
+                    message = (
                         f"{self.task_name} could not prepare achievement updates: "
                         f"{_format_worker_error(error)}"
                     )
+                    self.item_failed.emit(message)
+                    self.item_failed_detail.emit(None, message)
 
                 return
 
@@ -293,11 +298,13 @@ class AchievementUpdateWorker(QObject):
                     if self._cancel_requested.is_set():
                         break
 
-                    self.item_failed.emit(
+                    message = (
                         f"{self.task_name} failed for "
                         f"{game.name}: "
                         f"{_format_worker_error(error)}"
                     )
+                    self.item_failed.emit(message)
+                    self.item_failed_detail.emit(game.app_id, message)
 
                 self.progress_changed.emit(
                     index,
@@ -315,6 +322,7 @@ class BatchUpdateWorker(QObject):
     status_changed = Signal(str)
     progress_changed = Signal(int, int)
     item_failed = Signal(str)
+    item_failed_detail = Signal(object, str)  # app_id (or None for global errors), message
     finished = Signal()
 
     def __init__(
@@ -361,11 +369,13 @@ class BatchUpdateWorker(QObject):
                     if self._cancel_requested.is_set():
                         break
 
-                    self.item_failed.emit(
+                    message = (
                         f"{self.task_name} failed for "
                         f"{game.name}: "
                         f"{_format_worker_error(error)}"
                     )
+                    self.item_failed.emit(message)
+                    self.item_failed_detail.emit(game.app_id, message)
 
                 self.progress_changed.emit(index, total)
 

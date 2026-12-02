@@ -1,15 +1,12 @@
-"""SteamLibraryData regression tests: domain recommendations.
+"""SteamLibraryData consolidated tests: domain recommendations.
 
-All external requests are mocked and all data-changing tests use temporary paths.
-Run: python -m pytest -q
+All tests use controlled responses or temporary paths; no live Steam account required.
 """
 
-import math
-
 import pytest
-
 from game import Game
 from game_classification import GameClassifier, canonical_genre_name
+import math
 from recommendations.features import build_content_features, cosine_similarity
 from recommendations.feedback import (
     FeedbackSignal, PlaytimeRatios, achievement_progress, combine_implicit_feedback,
@@ -17,28 +14,27 @@ from recommendations.feedback import (
     manual_status_feedback, playtime_ratios,
 )
 from recommendations.neighbors import (
-    collect_positive_references, find_positive_neighbors, score_unplayed_games as score_neighbor_games,
-    support_adjusted_similarity,
+    collect_positive_references, find_positive_neighbors,
+    score_unplayed_games as score_neighbor_games, support_adjusted_similarity,
 )
 from recommendations.profile import build_preference_profile
 from recommendations.similar import SimilarGameIndex
-
 from types import SimpleNamespace
-
+from game_classification import GameClassifier
 from recommendations.baseline import PUBLIC_RECEPTION_MIN_REVIEWS
 from ui.game_display import (
-    description_text,
-    public_reception_text,
-    reception_badge,
-    status_badge_tone,
+    description_text, public_reception_text, reception_badge, status_badge_tone,
 )
 from ui.library_filtering import (
-    LibraryFilterState,
-    filter_library_games,
-    matches_hltb_range,
-    matches_install_state,
-    matches_library_type,
+    LibraryFilterState, filter_library_games, matches_hltb_range,
+    matches_install_state, matches_library_type,
 )
+
+
+
+# ========================================================================
+# Game rules and classification
+# ========================================================================
 
 def make_domain_game(
     app_id,
@@ -411,6 +407,10 @@ def test_free_to_play_genre_is_canonicalized_consistently():
     assert canonical_genre_name("  Free   To   Play  ") == "Free To Play"
 
 
+# ========================================================================
+# Recommendation scoring and similarity
+# ========================================================================
+
 def test_content_features_include_weighted_genres_tags_and_normalize(make_game):
     game = make_game(
         1,
@@ -769,6 +769,11 @@ def test_similar_games_support_adjust_sparse_matches_and_merge_trait_names(make_
     assert score.adjusted_similarity < score.similarity
     assert score.shared_traits.count("RPG") == 1
     assert "Fantasy" in score.shared_traits
+
+
+# ========================================================================
+# Library filters and shared presentation rules
+# ========================================================================
 
 @pytest.mark.parametrize(
     ("status", "expected"),
