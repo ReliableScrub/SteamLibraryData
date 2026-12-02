@@ -510,6 +510,7 @@ class LibraryTab(QWidget):
             status_menu.addAction("Completed"): "Completed",
             status_menu.addAction("On Hold"): "On Hold",
             status_menu.addAction("Dropped"): "Dropped",
+            status_menu.addAction("Not Interested"): "Not Interested",
         }
 
         rating_menu = menu.addMenu(f"Set Rating for Selected ({len(selected_games)})")

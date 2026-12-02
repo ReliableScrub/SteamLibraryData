@@ -44,7 +44,8 @@ class LibraryFilterPanel(QWidget):
         self.search_box.setPlaceholderText("Search games...")
 
         self.status_filter = self._combo([
-            "All", "Backlog", "Playing", "On Hold", "Inactive", "Completed", "Dropped",
+            "All", "Backlog", "Playing", "On Hold", "Inactive", "Completed",
+            "Dropped", "Not Interested",
         ])
         self.type_filter = self._combo([
             "All Types", "Backlog Eligible", "Game", "Bonus Content", "Test / Beta",

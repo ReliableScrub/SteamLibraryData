@@ -4,6 +4,8 @@ from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QMenu
 from shiboken6 import isValid
 
+MAX_AUTO_NAME_WIDTH = 400
+
 
 class LibraryColumnManager(QObject):
     changed = Signal()
@@ -15,6 +17,7 @@ class LibraryColumnManager(QObject):
         self._viewport = table.viewport()
         self.default_widths = tuple(default_widths)
         self.preferred_widths = list(self.default_widths)
+        self._name_width_manual = False
         self._adjusting = False
 
         self._save_timer = QTimer(self)
@@ -34,6 +37,7 @@ class LibraryColumnManager(QObject):
         count = self.model.columnCount()
         return {
             "column_widths": list(self.preferred_widths),
+            "name_width_manual": self._name_width_manual,
             "column_order": [header.logicalIndex(i) for i in range(count)],
             "hidden_columns": [i for i in range(count) if self.table.isColumnHidden(i)],
         }
@@ -48,6 +52,14 @@ class LibraryColumnManager(QObject):
             self.preferred_widths = list(widths)
         else:
             self.preferred_widths = list(self.default_widths)
+
+        self._name_width_manual = settings.get("name_width_manual") is True
+
+        if self.preferred_widths and not self._name_width_manual:
+            # Discard previously saved oversized automatic widths.
+            self.preferred_widths[0] = min(
+                self.preferred_widths[0], MAX_AUTO_NAME_WIDTH
+            )
 
         order = settings.get("column_order")
         hidden = settings.get("hidden_columns", [])
@@ -88,10 +100,21 @@ class LibraryColumnManager(QObject):
             return
 
         target = {i: max(self.preferred_widths[i], 70) for i in visible}
-        excess = available - sum(target.values())
 
-        if excess > 0:
-            target[0 if 0 in visible else visible[0]] += excess
+        if 0 in target:
+            # Automatic Name sizing is capped, but manual sizing is respected.
+            if not self._name_width_manual:
+                target[0] = min(target[0], MAX_AUTO_NAME_WIDTH)
+
+            # Shrink the Name column before the other columns.
+            other_width = sum(
+                width for i, width in target.items() if i != 0
+            )
+
+            target[0] = max(
+                70,
+                min(target[0], available - other_width)
+            )
 
         header = self.table.horizontalHeader()
         self._adjusting = True
@@ -116,8 +139,10 @@ class LibraryColumnManager(QObject):
         if 0 <= logical < len(self.preferred_widths):
             self.preferred_widths[logical] = max(int(new), 70)
 
+            if logical == 0:
+                self._name_width_manual = True
+
         self._save_timer.start()
-        QTimer.singleShot(0, self.fit)
 
     def _moved(self, *_):
         if self._adjusting:
@@ -132,6 +157,11 @@ class LibraryColumnManager(QObject):
 
         self.table.resizeColumnToContents(column)
         width = max(self.table.horizontalHeader().sectionSize(column), 70)
+
+        if column == 0:
+            width = min(width, MAX_AUTO_NAME_WIDTH)
+            self._name_width_manual = False
+
         self.preferred_widths[column] = width
         self.changed.emit()
         self.fit()
@@ -180,6 +210,13 @@ class LibraryColumnManager(QObject):
     def reset(self):
         header = self.table.horizontalHeader()
         self.preferred_widths = list(self.default_widths)
+        self._name_width_manual = False
+
+        if self.preferred_widths:
+            self.preferred_widths[0] = min(
+                self.preferred_widths[0], MAX_AUTO_NAME_WIDTH
+            )
+
         self._adjusting = True
         was_blocked = header.blockSignals(True)
 

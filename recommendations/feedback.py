@@ -127,7 +127,7 @@ def manual_status_feedback(status):
             confidence=DROPPED_CONFIDENCE,
         )
 
-    if status == "On Hold":
+    if status in ("On Hold", "Not Interested"):
         return None
 
     raise ValueError(f"Unknown manual status: {status}")

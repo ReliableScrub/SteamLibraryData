@@ -1,6 +1,8 @@
 
 """Selected-game details and media for the Library tab."""
 
+from datetime import datetime
+
 from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
@@ -9,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from storage.image_cache import get_game_image
+from recommendations.dismissals import get_snooze_expires_at
 from ui.game_display import description_text, public_reception_text, reception_badge, status_badge_tone
 from ui.library.detail_formatting import game_details_text
 from ui.semantic_widgets import BadgeLabel, SectionHeading
@@ -65,17 +68,30 @@ class LibraryDetailsPanel(QScrollArea):
         self.type_badge = BadgeLabel("", tone="neutral")
         self.reception_badge = BadgeLabel("", tone="neutral")
         self.manual_status_combo = QComboBox()
-        self.manual_status_combo.addItems(["Automatic", "Completed", "On Hold", "Dropped"])
+        self.manual_status_combo.addItems(["Automatic", "Completed", "On Hold", "Dropped", "Not Interested"])
 
         status_row = QHBoxLayout()
-        for widget in (
-            self.status_label, self.status_value, self.type_badge,
-            self.reception_badge, self.manual_status_combo,
-        ):
-            status_row.addWidget(widget)
-
+        status_row.addWidget(self.status_label)
+        status_row.addWidget(self.status_value)
         status_row.addStretch()
         layout.addLayout(status_row)
+
+        badges_row = QHBoxLayout()
+        badges_row.addWidget(self.type_badge)
+        badges_row.addWidget(self.reception_badge)
+        badges_row.addStretch()
+        layout.addLayout(badges_row)
+
+        self.manual_status_label = QLabel("Set status:")
+        manual_status_row = QHBoxLayout()
+        manual_status_row.addWidget(self.manual_status_label)
+        manual_status_row.addWidget(self.manual_status_combo, 1)
+        layout.addLayout(manual_status_row)
+
+        self.snooze_label = QLabel("")
+        self.snooze_label.setWordWrap(True)
+        self.snooze_label.setProperty("context", "muted")
+        layout.addWidget(self.snooze_label)
 
         self.rating_label = QLabel("Your Rating:")
         self.rating_combo = QComboBox()
@@ -159,7 +175,8 @@ class LibraryDetailsPanel(QScrollArea):
 
         self._game_widgets = [
             self.image, self.title, self.status_label, self.status_value, self.type_badge,
-            self.reception_badge, self.manual_status_combo, self.rating_label, self.rating_combo,
+            self.reception_badge, self.manual_status_label, self.manual_status_combo,
+            self.snooze_label, self.rating_label, self.rating_combo,
             self.about_heading, self.description, self.details_heading, self.detail_text,
             self.refresh_label, *self.refresh_buttons.values(), self.refresh_status,
             self.trailer, *self.action_buttons.values(),
@@ -204,8 +221,23 @@ class LibraryDetailsPanel(QScrollArea):
         self.action_buttons["hltb"].setEnabled(bool(getattr(game, "hltb_web_link", None)))
         self.action_buttons["manual_hltb"].setEnabled(True)
         self._show_content(True)
+        self._update_snooze_label(game)
         self._load_image(game)
         self._request_description(game)
+
+    def _update_snooze_label(self, game):
+        expires_at = get_snooze_expires_at(game.app_id)
+        if expires_at is None:
+            self.snooze_label.clear()
+            self.snooze_label.setVisible(False)
+            return
+
+        expiration_date = datetime.fromtimestamp(expires_at).strftime("%B %d, %Y")
+        self.snooze_label.setText(
+            f"Temporarily Not Interested: hidden from recommendations until "
+            f"{expiration_date}. The Library status and rating are unchanged."
+        )
+        self.snooze_label.setVisible(True)
 
     def update_text(self, game, hltb_metric, hltb_text, steam_type):
         self.description.setText(description_text(game))
@@ -247,6 +279,7 @@ class LibraryDetailsPanel(QScrollArea):
         self.description.clear()
         self.detail_text.clear()
         self.status_value.set_badge("NO GAME", "neutral")
+        self.snooze_label.clear()
         self.set_refresh_status("")
 
         for combo, default in (

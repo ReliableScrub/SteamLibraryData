@@ -420,6 +420,21 @@ class MainWindow(QMainWindow):
     def _bind_tabs(self):
         self.tabs.currentChanged.connect(self._main_tab_changed)
         self.library_tab.data_changed.connect(self._library_data_changed)
+        self.recommendations_tab.manual_status_changed.connect(
+            self.library_tab.refresh_data
+        )
+        self.recommendations_tab.manual_status_changed.connect(
+            self._recommendation_dismissal_changed
+        )
+        self.recommendations_tab.manual_status_changed.connect(
+            self.library_tab.show_selected_game
+        )
+        self.recommendations_tab.snooze_changed.connect(
+            self.library_tab.refresh_data
+        )
+        self.recommendations_tab.snooze_changed.connect(
+            self.library_tab.show_selected_game
+        )
         self.update_controller.data_changed.connect(self._mark_recommendations_dirty)
         self.recommendations_tab.build_busy_changed.connect(
             self._recommendation_busy_changed
@@ -698,6 +713,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
 
         dialog.exec()
+
+    def _recommendation_dismissal_changed(self):
+        # The recommendation tab already refreshes its saved result pool after
+        # a dismissal. Keep the model dirty for a future visit to that tab,
+        # rather than rebuilding it after every dismissal made within the tab.
+        self.update_controller.refresh_statuses()
+        self._recommendations_dirty = True
 
     def _library_data_changed(self):
         self.update_controller.refresh_statuses()

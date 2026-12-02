@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -27,6 +28,8 @@ from recommendations.persistence import (
     load_recommendation_state,
     load_saved_recommendations,
 )
+from recommendations.dismissals import clear_snooze, load_active_snoozes, snooze_game
+from storage.database import save_manual_status
 from recommendations.similar import SimilarGameIndex
 from ui.recommendations.filter_panel import RecommendationsFilterPanel
 from ui.recommendations.game_card import RecommendationGameCard
@@ -45,6 +48,8 @@ SIMILAR_RESULT_LIMIT = 50
 
 class RecommendationsTab(QWidget):
     build_busy_changed = Signal(bool)
+    manual_status_changed = Signal()
+    snooze_changed = Signal()
 
     def __init__(self, games, parent=None):
         super().__init__(parent)
@@ -65,6 +70,7 @@ class RecommendationsTab(QWidget):
         self.similar_all_scores = []
         self.similar_scores = []
         self.similar_scores_by_id = {}
+        self._snoozed_app_ids = set()
 
         self.media_loader = RecommendationMediaLoader(self)
         self.media_loader.description_loaded.connect(self._short_description_loaded)
@@ -216,6 +222,12 @@ class RecommendationsTab(QWidget):
         self.filters.changed.connect(self._filters_changed)
 
         self.rebuild_button.clicked.connect(self.rebuild_recommendations)
+        self.for_you_card.not_interested_requested.connect(
+            lambda: self._dismiss_recommendation("for_you")
+        )
+        self.similar_card.not_interested_requested.connect(
+            lambda: self._dismiss_recommendation("similar")
+        )
 
         self.for_you_card.steam_requested.connect(self._open_selected_for_you_steam)
         self.for_you_card.previous_requested.connect(self.previous_for_you)
@@ -264,6 +276,7 @@ class RecommendationsTab(QWidget):
 
     def refresh(self):
         self.filters.set_games(self.games)
+        self._snoozed_app_ids = load_active_snoozes()
 
         state = load_recommendation_state()
         rows = load_saved_recommendations()
@@ -302,6 +315,7 @@ class RecommendationsTab(QWidget):
         )
 
         self._rebuild_for_you()
+        self._apply_similar_filters()
         self._update_rebuild_controls()
 
     def recommendation_build_running(self):
@@ -512,6 +526,10 @@ class RecommendationsTab(QWidget):
             if game is None:
                 continue
 
+            if game.effective_status() != "Backlog":
+                continue
+            if game.app_id in self._snoozed_app_ids:
+                continue
             if not self.filters.matches_game(game):
                 continue
 
@@ -962,6 +980,10 @@ class RecommendationsTab(QWidget):
             if game is None:
                 continue
 
+            if game.effective_status() != "Backlog":
+                continue
+            if game.app_id in self._snoozed_app_ids:
+                continue
             if not self.filters.matches_game(game):
                 continue
 
@@ -1037,6 +1059,61 @@ class RecommendationsTab(QWidget):
         self.similar_result_combo.setCurrentIndex(0)
 
         self._show_similar_score(self.similar_scores[0])
+
+    def _dismiss_recommendation(self, mode):
+        if self._update_busy or self.recommendation_build_running():
+            QMessageBox.information(
+                self,
+                "Not Interested",
+                "Finish the current update or recommendation build first.",
+            )
+            return
+
+        if mode == "for_you":
+            if not 0 <= self.current_for_you_index < len(self.for_you_records):
+                return
+            app_id = self.for_you_records[self.current_for_you_index]["app_id"]
+            button = self.for_you_card.not_interested_button
+        else:
+            app_id = self._selected_similar_app_id()
+            button = self.similar_card.not_interested_button
+
+        game = self.games_by_id.get(app_id)
+        if game is None:
+            return
+
+        menu = QMenu(self)
+        temporary_action = menu.addAction("Hide for 30 days")
+        permanent_action = menu.addAction("Not Interested (until I change it)")
+        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if chosen is None:
+            return
+
+        try:
+            if chosen == temporary_action:
+                snooze_game(game.app_id, days=30)
+                self._snoozed_app_ids.add(game.app_id)
+            elif chosen == permanent_action:
+                previous_status = game.manual_status
+                game.manual_status = "Not Interested"
+                try:
+                    save_manual_status(game)
+                    clear_snooze(game.app_id)
+                except Exception:
+                    game.manual_status = previous_status
+                    raise
+                self._snoozed_app_ids.discard(game.app_id)
+            else:
+                return
+        except Exception as error:
+            QMessageBox.warning(self, "Not Interested", f"Could not save your choice:\n\n{error}")
+            return
+
+        self.refresh()
+        if chosen == permanent_action:
+            self.manual_status_changed.emit()
+        else:
+            self.snooze_changed.emit()
 
     def _selected_reference_app_id(self):
         current_index = self.reference_combo.currentIndex()

@@ -186,6 +186,9 @@ class Game:
         if self.manual_status == "On Hold":
             return "On Hold"
 
+        if self.manual_status == "Not Interested":
+            return "Not Interested"
+
         if self.has_all_tracked_achievements():
             return "Completed"
 
