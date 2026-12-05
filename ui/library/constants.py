@@ -18,12 +18,19 @@ LIBRARY_DISPLAY_PRESETS = {
 
 DEFAULT_LIBRARY_DISPLAY_SIZE = "Normal"
 
+
 STEAM_FEATURE_GROUPS = (
-    ("Play Modes & Multiplayer", (1, 2, 9, 36, 37, 38, 39, 47, 48, 49)),
-    ("Controller & Remote Play", (18, 28, 41, 42, 43, 44, 59)),
-    ("Steam Services & QoL", (22, 23)),
+    ("Play Modes & Multiplayer", (1, 2, 9, 36, 37, 38, 39, 47, 48, 49,)),
+    ("Controller & Remote Play", (18, 28, 41, 42, 43, 44, 59, 60,)),
+    ("Steam Services & QoL", (22, 23, 62, 63,)),
     ("Community & Creation", (30,)),
+    ("Display Features", (61,)),
+    ("Accessibility - Gameplay", (78, 79,)),
+    ("Accessibility - Visual", (64, 65, 66, 67, 81, 82,)),
+    ("Accessibility - Audio", (13, 68, 69, 70, 71,)),
+    ("Accessibility - Input", (72, 73, 74, 75, 76, 77, 80,)),
 )
+
 
 DEFAULT_LIBRARY_COLUMN_WIDTHS = (
     320,  # Game

@@ -86,6 +86,8 @@ class _BindingSignals(QObject):
     data_changed = Signal()
     operation_busy_changed = Signal(bool)
     build_busy_changed = Signal(bool)
+    manual_status_changed = Signal()
+    snooze_changed = Signal()
     help_faq_requested = Signal()
 
 
@@ -103,6 +105,7 @@ def test_main_window_connects_real_maintenance_actions(qapp):
     handler_names = (
         "_main_tab_changed", "_library_data_changed", "_library_operation_busy_changed",
         "_mark_recommendations_dirty", "_recommendation_busy_changed",
+        "_recommendation_dismissal_changed",
         "start_library_refresh", "start_steam_classification", "start_oldest_hltb_refresh",
         "start_oldest_metadata_refresh", "start_changed_achievement_refresh",
         "start_missing_steam_features", "start_oldest_steam_features",
@@ -124,9 +127,19 @@ def test_main_window_connects_real_maintenance_actions(qapp):
             data_changed=library_signals.data_changed,
             operation_busy_changed=library_signals.operation_busy_changed,
             help_faq_requested=library_signals.help_faq_requested,
-            review_hltb_matches=lambda: calls.append(("review_hltb_matches", ())),
+            review_hltb_matches=lambda: calls.append(
+                ("review_hltb_matches", ())
+            ),
+            refresh_data=lambda: calls.append(
+                ("refresh_data", ())
+            ),
+            show_selected_game=lambda: calls.append(
+                ("show_selected_game", ())
+            ),
         ),
         recommendations_tab=SimpleNamespace(
+            manual_status_changed=recommendation_signals.manual_status_changed,
+            snooze_changed=recommendation_signals.snooze_changed,
             build_busy_changed=recommendation_signals.build_busy_changed,
             help_faq_button=QPushButton(),
         ),

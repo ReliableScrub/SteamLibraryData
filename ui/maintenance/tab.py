@@ -145,6 +145,9 @@ class MaintenanceTab(QWidget):
     def hltb_refresh_limit(self):
         return self.updates.hltb_refresh_limit()
 
+    def steam_features_refresh_limit(self):
+        return self.updates.steam_features_refresh_limit()
+
     def set_steam_id(self, steam_id):
         self.settings.set_steam_id(steam_id)
 

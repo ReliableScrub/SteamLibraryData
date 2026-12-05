@@ -99,7 +99,20 @@ class MaintenanceUpdatesPanel(QFrame):
         self.steam_features_status = ElidedStatusLabel()
         self.steam_features_missing_button = QPushButton("Check Next 25")
         self.steam_features_missing_button.setToolTip("Check up to 25 unchecked eligible games using the Steam Store.")
-        self.steam_features_refresh_button = QPushButton("Refresh Oldest 25")
+        self.steam_features_refresh_count = QComboBox()
+        self.steam_features_refresh_count.addItems(["25", "50", "100", "All"])
+        self.steam_features_refresh_count.setCurrentText("25")
+        self.steam_features_refresh_count.setToolTip(
+            "Choose how many Steam feature entries to refresh. "
+            "All includes checked and unchecked eligible games."
+        )
+
+        self.steam_features_refresh_button = QPushButton("Refresh")
+        self.steam_features_refresh_button.setToolTip(
+            "Recheck existing Steam Features. All also includes "
+            "previously unchecked eligible games."
+        )
+
         self.steam_features_progress = QProgressBar()
         self.steam_features_progress.setVisible(False)
         self.steam_features_progress.setFormat("%v / %m")
@@ -190,6 +203,7 @@ class MaintenanceUpdatesPanel(QFrame):
         updates_grid.addWidget(self.steam_features_progress, 5, 1)
         features_buttons = QHBoxLayout()
         features_buttons.addWidget(self.steam_features_missing_button)
+        features_buttons.addWidget(self.steam_features_refresh_count)
         features_buttons.addWidget(self.steam_features_refresh_button)
         updates_grid.addLayout(features_buttons, 5, 2)
 
@@ -221,7 +235,10 @@ class MaintenanceUpdatesPanel(QFrame):
 
     def hltb_refresh_limit(self):
         return self._refresh_limit(self.hltb_refresh_count)
-
+    
+    def steam_features_refresh_limit(self):
+        return self._refresh_limit(self.steam_features_refresh_count)
+    
     def set_status(
         self,
         source,
@@ -356,6 +373,7 @@ class MaintenanceUpdatesPanel(QFrame):
         self.metadata_refresh_count.setEnabled(enabled)
         self.achievement_refresh_button.setEnabled(enabled)
         self.steam_features_missing_button.setEnabled(enabled)
+        self.steam_features_refresh_count.setEnabled(enabled)
         self.steam_features_refresh_button.setEnabled(enabled)
         self.hltb_review_button.setEnabled(enabled and self._review_available)
 

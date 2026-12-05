@@ -318,6 +318,13 @@ class RecommendationsTab(QWidget):
         self._apply_similar_filters()
         self._update_rebuild_controls()
 
+    def refresh_snoozes(self):
+        """Expire temporary hides on tab entry without loading or rescoring the model."""
+        active = load_active_snoozes()
+        if active != self._snoozed_app_ids:
+            self._snoozed_app_ids = active
+            self._filters_changed()
+
     def recommendation_build_running(self):
         return (
             self.recommendation_thread is not None
@@ -931,9 +938,13 @@ class RecommendationsTab(QWidget):
 
         self.similar_all_scores = list(scores)
 
-        self._apply_similar_filters()
+        # A fresh similarity search should start at its highest-scoring result.
+        self._apply_similar_filters(preserve_selection=False)
 
-    def _apply_similar_filters(self):
+    def _apply_similar_filters(self, *, preserve_selection=True):
+        # Preserve navigation during filter changes, not a new reference search.
+        previous_app_id = self._selected_similar_app_id() if preserve_selection else None
+        previous_index = self.similar_result_combo.currentIndex() if preserve_selection else 0
         self.similar_result_combo.blockSignals(True)
 
         self.similar_result_combo.clear()
@@ -1056,9 +1067,17 @@ class RecommendationsTab(QWidget):
             f"not your global taste profile."
         )
 
-        self.similar_result_combo.setCurrentIndex(0)
+        selected_index = next(
+            (index for index, score in enumerate(self.similar_scores)
+             if score.app_id == previous_app_id),
+            None,
+        )
+        if selected_index is None:
+            # If the selected game was dismissed, advance to the next result.
+            selected_index = min(max(previous_index, 0), len(self.similar_scores) - 1)
 
-        self._show_similar_score(self.similar_scores[0])
+        self.similar_result_combo.setCurrentIndex(selected_index)
+        self._show_similar_score(self.similar_scores[selected_index])
 
     def _dismiss_recommendation(self, mode):
         if self._update_busy or self.recommendation_build_running():
@@ -1109,7 +1128,8 @@ class RecommendationsTab(QWidget):
             QMessageBox.warning(self, "Not Interested", f"Could not save your choice:\n\n{error}")
             return
 
-        self.refresh()
+        # Only filter cached scores; a full model rebuild is deferred until Recommendations is re-entered or explicitly rebuilt.
+        self._filters_changed()
         if chosen == permanent_action:
             self.manual_status_changed.emit()
         else:

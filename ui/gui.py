@@ -271,7 +271,12 @@ class MainWindow(QMainWindow):
 
         set_active_main_tab(self.tabs.tabText(index))
         if self.tabs.widget(index) is self.recommendations_tab:
+            # Drop expired temporary hides without rebuilding the scoring model.
+            self.recommendations_tab.refresh_snoozes()
             self._queue_auto_rebuild_recommendations()
+        else:
+            # A pending timer is not useful once Recommendations is hidden.
+            self._auto_rebuild_timer.stop()
 
     def _mark_recommendations_dirty(self):
         self._recommendations_dirty = True
@@ -527,6 +532,7 @@ class MainWindow(QMainWindow):
         if busy:
             # A manual or automatic build consumes the pending changes.
             # Changes made during that build mark the state dirty again.
+            self._auto_rebuild_timer.stop()
             self._recommendations_dirty = False
         else:
             self._queue_auto_rebuild_recommendations()
@@ -718,6 +724,8 @@ class MainWindow(QMainWindow):
         # The recommendation tab already refreshes its saved result pool after
         # a dismissal. Keep the model dirty for a future visit to that tab,
         # rather than rebuilding it after every dismissal made within the tab.
+        # Cancel a timer queued by an earlier change as well.
+        self._auto_rebuild_timer.stop()
         self.update_controller.refresh_statuses()
         self._recommendations_dirty = True
 
@@ -880,9 +888,48 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Steam Features", "No unchecked eligible games remain.")
 
     def start_oldest_steam_features(self):
-        result = self.update_controller.start_oldest_steam_features()
+        limit = self.maintenance_tab.steam_features_refresh_limit()
+
+        if limit is None:
+            available = (
+                len(self.update_controller.steam_feature_refreshable_games())
+                + self.update_controller.missing_steam_feature_count()
+            )
+
+            if available == 0:
+                QMessageBox.information(
+                    self,
+                    "Steam Features",
+                    "No eligible Steam feature entries are available.",
+                )
+                return
+
+            confirmation = QMessageBox.question(
+                self,
+                "Refresh All Steam Features",
+                f"Refresh Steam Features for all {available:,} "
+                "eligible games?\n\n"
+                "This rechecks previously collected data and fills "
+                "missing entries.\n\n"
+                "Steam requests are paced to reduce rate limiting. "
+                "The operation may take a long time, but it can "
+                "be cancelled.",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+
+            if confirmation != QMessageBox.StandardButton.Yes:
+                return
+
+        result = self.update_controller.start_oldest_steam_features(limit)
+
         if result == "nothing":
-            QMessageBox.information(self, "Steam Features", "No checked feature entries are available to refresh.")
+            QMessageBox.information(
+                self,
+                "Steam Features",
+                "No eligible Steam feature entries are available to refresh.",
+            )
 
     def retry_failed_updates(self):
         result = self.update_controller.retry_failures(self.steam_id)

@@ -4,7 +4,8 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 from api.steam_api import STEAM_FEATURE_CATEGORIES
 from ui.filter_chip_bar import FilterChipBar
@@ -84,9 +85,13 @@ class LibraryFilterPanel(QWidget):
         self.steam_features_toggle_button = QPushButton("Steam Features ▸")
         self.steam_features_toggle_button.setCheckable(True)
         self.clear_steam_features_button = QPushButton("Clear Steam Features")
-        self.steam_features_panel = QFrame()
+        self.steam_features_panel = QScrollArea()
+        self.steam_features_panel.setWidgetResizable(True)
+        self.steam_features_panel.setFrameShape(QFrame.Shape.NoFrame)
+        self.steam_features_panel.setMaximumHeight(320)
 
-        features_grid = QGridLayout(self.steam_features_panel)
+        features_content = QWidget()
+        features_grid = QGridLayout(features_content)
         features_grid.setContentsMargins(12, 6, 12, 8)
         features_grid.setHorizontalSpacing(12)
         features_grid.setVerticalSpacing(8)
@@ -120,6 +125,7 @@ class LibraryFilterPanel(QWidget):
 
         features_grid.setColumnStretch(0, 1)
         features_grid.setColumnStretch(1, 1)
+        self.steam_features_panel.setWidget(features_content)
         self.steam_features_panel.hide()
 
         self.advanced_toggle_button = QPushButton("More Filters ▸")

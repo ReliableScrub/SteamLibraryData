@@ -186,9 +186,37 @@ class UpdateController(QObject, UpdateSelectionMixin, BatchExecutionMixin):
     def start_oldest_steam_features(self, limit=25):
         if self._start_blocked():
             return "busy"
-        games = self.oldest_steam_feature_games(limit)
-        return self._start_batch(games, None, "steam_features", "Steam Features", "Refreshing features for") if games else "nothing"
 
+        if limit is None:
+            # Full refresh: checked and previously unchecked games.
+            # Existing selection methods exclude unavailable Store
+            # listings and games that aren't backlog-eligible.
+            games = self._oldest_first(
+                self.steam_feature_refreshable_games()
+                + self.missing_steam_feature_games(),
+                "steam_features_updated_at",
+            )
+        else:
+            # Rolling refresh: prefer the oldest checked entries.
+            games = self.oldest_steam_feature_games(limit)
+
+            # Retain our earlier fallback for libraries without
+            # checked entries.
+            if not games:
+                games = self.missing_steam_feature_games()[
+                    :max(0, int(limit))
+                ]
+
+        if not games:
+            return "nothing"
+
+        return self._start_batch(
+            games,
+            None,
+            "steam_features",
+            "Steam Features",
+            "Refreshing features for",
+        )
 
     def start_oldest_metadata_refresh(self, limit=100):
         if self._start_blocked():
