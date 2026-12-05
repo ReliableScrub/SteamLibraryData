@@ -71,6 +71,10 @@ class Game:
     steam_features_unavailable: bool = False
     steam_features_updated_at: int | None = None
 
+    steam_deck_compat_category: int | None = None
+    steam_deck_checked: bool = False
+    steam_deck_updated_at: int | None = None
+
     hltb_main: float | None = None
     hltb_main_extra: float | None = None
     hltb_completionist: float | None = None

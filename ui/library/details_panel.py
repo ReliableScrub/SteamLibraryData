@@ -14,6 +14,7 @@ from storage.image_cache import get_game_image
 from recommendations.dismissals import get_snooze_expires_at
 from ui.game_display import description_text, public_reception_text, reception_badge, status_badge_tone
 from ui.library.detail_formatting import game_details_text
+from ui.deck_compatibility import steam_deck_status
 from ui.semantic_widgets import BadgeLabel, SectionHeading
 from ui.store_description_loader import StoreDescriptionWorker
 from ui.trailer_player import TrailerPlayer
@@ -67,6 +68,8 @@ class LibraryDetailsPanel(QScrollArea):
         self.status_value = BadgeLabel("NO GAME", tone="neutral")
         self.type_badge = BadgeLabel("", tone="neutral")
         self.reception_badge = BadgeLabel("", tone="neutral")
+        self.deck_label = QLabel("Steam Deck:")
+        self.deck_value = BadgeLabel("NOT CHECKED", tone="neutral")
         self.manual_status_combo = QComboBox()
         self.manual_status_combo.addItems(["Automatic", "Completed", "On Hold", "Dropped", "Not Interested"])
 
@@ -81,6 +84,12 @@ class LibraryDetailsPanel(QScrollArea):
         badges_row.addWidget(self.reception_badge)
         badges_row.addStretch()
         layout.addLayout(badges_row)
+
+        deck_row = QHBoxLayout()
+        deck_row.addWidget(self.deck_label)
+        deck_row.addWidget(self.deck_value)
+        deck_row.addStretch()
+        layout.addLayout(deck_row)
 
         self.manual_status_label = QLabel("Set status:")
         manual_status_row = QHBoxLayout()
@@ -175,7 +184,8 @@ class LibraryDetailsPanel(QScrollArea):
 
         self._game_widgets = [
             self.image, self.title, self.status_label, self.status_value, self.type_badge,
-            self.reception_badge, self.manual_status_label, self.manual_status_combo,
+            self.reception_badge, self.deck_label, self.deck_value,
+            self.manual_status_label, self.manual_status_combo,
             self.snooze_label, self.rating_label, self.rating_combo,
             self.about_heading, self.description, self.details_heading, self.detail_text,
             self.refresh_label, *self.refresh_buttons.values(), self.refresh_status,
@@ -200,6 +210,7 @@ class LibraryDetailsPanel(QScrollArea):
 
         label, tone = reception_badge(game)
         self.reception_badge.set_badge(label, tone, public_reception_text(game))
+        self.set_deck_compatibility(game)
 
         self.manual_status_combo.blockSignals(True)
         self.manual_status_combo.setCurrentText(game.manual_status or "Automatic")
@@ -224,6 +235,12 @@ class LibraryDetailsPanel(QScrollArea):
         self._update_snooze_label(game)
         self._load_image(game)
         self._request_description(game)
+
+    def set_deck_compatibility(self, game):
+        deck = steam_deck_status(game)
+        deck_tone = {"Verified": "positive", "Playable": "warning", "Unsupported": "danger"}.get(deck, "neutral")
+        self.deck_value.set_badge(deck.upper(), deck_tone)
+        self.deck_value.setToolTip("Steam Deck compatibility rating reported by Steam; ratings may change.")
 
     def _update_snooze_label(self, game):
         expires_at = get_snooze_expires_at(game.app_id)
@@ -279,6 +296,7 @@ class LibraryDetailsPanel(QScrollArea):
         self.description.clear()
         self.detail_text.clear()
         self.status_value.set_badge("NO GAME", "neutral")
+        self.deck_value.set_badge("NOT CHECKED", "neutral")
         self.snooze_label.clear()
         self.set_refresh_status("")
 
@@ -379,7 +397,8 @@ class LibraryDetailsPanel(QScrollArea):
 
         for widget in (
             self.description, self.detail_text, self.status_label, self.status_value,
-            self.rating_label, self.refresh_label, self.refresh_status,
+            self.rating_label, self.deck_label, self.deck_value,
+            self.refresh_label, self.refresh_status,
         ):
             font = widget.font()
             font.setPointSize(preset["detail_font"])

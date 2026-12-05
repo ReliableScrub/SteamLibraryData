@@ -352,6 +352,12 @@ class UpdateController(QObject, UpdateSelectionMixin, BatchExecutionMixin):
         )
         changed_achievements = self.changed_achievement_count()
 
+        deck_checked = sum(game.steam_deck_checked for game in eligible_games)
+        self.status_changed.emit(
+            "steam_deck",
+            f"Steam Deck: {deck_checked} / {len(eligible_games)} checked",
+        )
+
         self.status_changed.emit(
             "achievements",
             f"Achievements: {achievement_checked} / {len(eligible_games)} checked | "
@@ -820,4 +826,5 @@ class UpdateController(QObject, UpdateSelectionMixin, BatchExecutionMixin):
             "metadata": "Metadata",
             "achievements": "Achievements",
             "steam_features": "Steam Features",
+            "steam_deck": "Steam Deck",
         }.get(source, source.title())

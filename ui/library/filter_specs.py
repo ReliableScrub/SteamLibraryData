@@ -19,6 +19,7 @@ def active_filter_specs(panel):
     add_combo("Status", panel.status_filter, "All")
     add_combo("Type", panel.type_filter, "All Types")
     add_combo("Install", panel.install_filter, "Any Install State")
+    add_combo("Steam Deck", panel.steam_deck_filter, "Any")
 
     if panel.hide_completed_button.isChecked():
         specs.append(("Hide Completed", lambda checked=False: panel.hide_completed_button.setChecked(False)))

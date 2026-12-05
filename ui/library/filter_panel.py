@@ -13,6 +13,7 @@ from ui.genre_tag_filter import GenreTagFilterWidget
 from ui.library.filter_specs import active_filter_specs
 from ui.library.reception import RECEPTION_FILTER_OPTIONS, RECEPTION_SORT_OPTIONS
 from ui.library_filtering import LibraryFilterState
+from ui.deck_compatibility import STEAM_DECK_FILTER_OPTIONS
 from ui.semantic_widgets import SelectAllDoubleSpinBox
 
 
@@ -49,11 +50,13 @@ class LibraryFilterPanel(QWidget):
             "Dropped", "Not Interested",
         ])
         self.type_filter = self._combo([
-            "All Types", "Backlog Eligible", "Game", "Bonus Content", "Test / Beta",
-            "Unknown (Test / Beta)", "Unknown (Game)", "Software", "Unknown (Software)",
-            "Unknown", "DLC", "Video", "Hardware",
+            "All Types", "Backlog Eligible", "Game",
+            "Bonus Content", "Test / Beta", "Software",
+            "DLC", "Video", "Hardware",
         ])
         self.install_filter = self._combo(["Any Install State", "Installed", "Not Installed"])
+        self.steam_deck_filter = self._combo(STEAM_DECK_FILTER_OPTIONS)
+        self.steam_deck_filter.setToolTip("Filter using Steam Deck compatibility ratings saved from Steam.")
 
         self.hide_completed_button = QPushButton("Hide Completed")
         self.hide_completed_button.setCheckable(True)
@@ -183,6 +186,7 @@ class LibraryFilterPanel(QWidget):
         for widget in (
             QLabel("Last played:"), self.last_played_filter,
             QLabel("Data completeness:"), self.data_completeness_filter,
+            QLabel("Steam Deck:"), self.steam_deck_filter,
         ):
             other.addWidget(widget)
         other.addStretch()
@@ -286,7 +290,7 @@ class LibraryFilterPanel(QWidget):
             self.status_filter, self.type_filter, self.install_filter,
             self.rating_filter, self.reception_filter, self.achievement_filter,
             self.playtime_hltb_filter, self.last_played_filter,
-            self.data_completeness_filter,
+            self.data_completeness_filter, self.steam_deck_filter,
         ):
             control.currentTextChanged.connect(self._changed)
 
@@ -313,13 +317,22 @@ class LibraryFilterPanel(QWidget):
         self.clear_steam_features_button.clicked.connect(lambda: self._set_steam_features(set()))
         self.advanced_toggle_button.toggled.connect(self._advanced_expanded)
         self.advanced_clear_button.clicked.connect(self.clear_advanced_filters)
+        for button in (
+            self.genre_tag_filter.filter_button,
+            self.steam_features_toggle_button,
+            self.advanced_toggle_button,
+        ):
+            button.toggled.connect(
+                lambda expanded, b=button:
+                    self._highlight_expanded_button(b, expanded)
+            )
         self.clear_filters_button.clicked.connect(self.clear_filters)
         self.no_results_clear_button.clicked.connect(self.clear_filters)
         self.pick_button.clicked.connect(lambda *_: self.pick_requested.emit())
         self.reset_columns_button.clicked.connect(lambda *_: self.reset_columns_requested.emit())
         self.help_faq_button.clicked.connect(lambda *_: self.help_requested.emit())
 
-        for combo in (self.achievement_filter, self.playtime_hltb_filter):
+        for combo in (self.achievement_filter, self.playtime_hltb_filter, self.steam_deck_filter):
             combo.currentTextChanged.connect(self._update_advanced_visibility)
 
         self._update_advanced_visibility()
@@ -353,6 +366,15 @@ class LibraryFilterPanel(QWidget):
         spin.setSpecialValueText(label)
         spin.setSuffix(" h")
         return spin
+
+    @staticmethod
+    def _highlight_expanded_button(button, expanded):
+        """Highlight a filter button only while its panel is open."""
+        button.setProperty("filterChip", bool(expanded))
+        style = button.style()
+        style.unpolish(button)
+        style.polish(button)
+        button.update()
 
     def _changed(self, *_):
         self.changed.emit()
@@ -439,6 +461,7 @@ class LibraryFilterPanel(QWidget):
         active = any(c.currentText() != "Any" for c in (
             self.achievement_filter, self.playtime_hltb_filter,
             self.last_played_filter, self.data_completeness_filter,
+            self.steam_deck_filter,
         ))
         self.advanced_clear_button.setEnabled(active)
 
@@ -446,6 +469,7 @@ class LibraryFilterPanel(QWidget):
         combos = (
             self.achievement_filter, self.playtime_hltb_filter,
             self.last_played_filter, self.data_completeness_filter,
+            self.steam_deck_filter,
         )
 
         for combo in combos:
@@ -467,7 +491,7 @@ class LibraryFilterPanel(QWidget):
             self.genre_tag_filter, self.achievement_filter, self.achievement_percent_filter,
             self.achievement_remaining_filter, self.playtime_hltb_filter,
             self.playtime_hltb_percent_filter, self.last_played_filter,
-            self.data_completeness_filter,
+            self.data_completeness_filter, self.steam_deck_filter,
         )
 
         for control in controls:
@@ -481,6 +505,7 @@ class LibraryFilterPanel(QWidget):
                 self.rating_filter, self.reception_filter, self.achievement_filter,
                 self.playtime_hltb_filter, self.last_played_filter,
                 self.data_completeness_filter, self.hltb_metric_filter,
+                self.steam_deck_filter,
             ):
                 combo.setCurrentIndex(0)
 
@@ -639,6 +664,7 @@ class LibraryFilterPanel(QWidget):
             (self.playtime_hltb_filter, "playtime_hltb_mode"),
             (self.last_played_filter, "last_played_mode"),
             (self.data_completeness_filter, "data_completeness_mode"),
+            (self.steam_deck_filter, "steam_deck_mode"),
         ):
             value = advanced.get(key)
             if isinstance(value, str) and combo.findText(value) >= 0:
@@ -691,6 +717,7 @@ class LibraryFilterPanel(QWidget):
                 "playtime_hltb_percent": self.playtime_hltb_percent_filter.value(),
                 "last_played_mode": self.last_played_filter.currentText(),
                 "data_completeness_mode": self.data_completeness_filter.currentText(),
+                "steam_deck_mode": self.steam_deck_filter.currentText(),
                 "steam_features": sorted(self._selected_steam_features),
             },
         }

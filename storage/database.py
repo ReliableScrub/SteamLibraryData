@@ -49,6 +49,9 @@ def initialize_database():
                 steam_features_checked INTEGER NOT NULL DEFAULT 0,
                 steam_features_unavailable INTEGER NOT NULL DEFAULT 0,
                 steam_features_updated_at INTEGER,
+                steam_deck_compat_category INTEGER,
+                steam_deck_checked INTEGER NOT NULL DEFAULT 0,
+                steam_deck_updated_at INTEGER,
 
                 hltb_main REAL,
                 hltb_main_extra REAL,
@@ -579,6 +582,34 @@ def save_steam_feature_data(game):
     game.steam_features_unavailable = False
 
 
+def save_steam_deck_compatibility(game):
+    """Persist a completed Steam Deck lookup.
+
+    Category 0 is Steam's explicit Unknown rating.
+    None with checked=True means no rating was returned.
+    """
+    category = game.steam_deck_compat_category
+    
+    if not game.steam_deck_checked or (
+        category is not None
+        and (type(category) is not int 
+        or category not in (0, 1, 2, 3))
+    ):
+        raise ValueError("Steam Deck compatibility must be checked with a category from 0 to 3.")
+
+    updated_at = int(time.time())
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """UPDATE games
+               SET steam_deck_compat_category = ?, steam_deck_checked = 1,
+                   steam_deck_updated_at = ?
+               WHERE app_id = ?""",
+            (category, updated_at, game.app_id),
+        )
+        _require_game_row(cursor, game)
+    game.steam_deck_updated_at = updated_at
+
+
 def mark_steam_feature_unavailable(game):
     """Mark an explicit Store success=false as unavailable, without claiming features are absent."""
     if game.steam_features_checked:
@@ -724,7 +755,10 @@ def load_games():
                 steam_short_description,
                 steam_features_checked,
                 steam_features_updated_at,
-                steam_features_unavailable
+                steam_features_unavailable,
+                steam_deck_compat_category,
+                steam_deck_checked,
+                steam_deck_updated_at
             FROM games
         """).fetchall()
 
@@ -796,6 +830,9 @@ def load_games():
                 steam_features_updated_at=row[30],
                 steam_features_unavailable=bool(row[31]),
                 steam_feature_ids=features_by_app_id.get(app_id, set()),
+                steam_deck_compat_category=row[32],
+                steam_deck_checked=bool(row[33]),
+                steam_deck_updated_at=row[34],
             )
             games.append(game)
 
@@ -1160,6 +1197,15 @@ def ensure_game_columns(conn):
 
     if "steam_features_unavailable" not in columns:
         conn.execute("ALTER TABLE games ADD COLUMN steam_features_unavailable INTEGER NOT NULL DEFAULT 0")
+
+    if "steam_deck_compat_category" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_deck_compat_category INTEGER")
+
+    if "steam_deck_checked" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_deck_checked INTEGER NOT NULL DEFAULT 0")
+
+    if "steam_deck_updated_at" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN steam_deck_updated_at INTEGER")
 
 
 def reset_empty_hltb_checks():

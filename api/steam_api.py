@@ -25,6 +25,17 @@ STEAM_API_VALIDATION_TIMEOUT = 10
 STEAM_STORE_DETAILS_URL = "https://store.steampowered.com/api/appdetails"
 
 STEAM_STORE_DETAILS_TIMEOUT = 20
+STEAM_STORE_BROWSE_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+STEAM_DECK_REQUEST_TIMEOUT = 30
+STEAM_DECK_BATCH_SIZE = 50
+
+# Official compatibility levels, not Steam feature-category IDs.
+STEAM_DECK_COMPAT_CATEGORIES = {
+    0: "Unknown",
+    1: "Unsupported",
+    2: "Playable",
+    3: "Verified",
+}
 
 STEAM_FEATURE_CATEGORIES = {
     1: "Multi-player",
@@ -238,6 +249,107 @@ def get_store_feature_ids(app_id, session=None):
     except (requests.RequestException, ValueError) as error:
         raise SteamResponseError("Steam Store returned an invalid response.") from error
     return parse_store_feature_ids(payload, app_id)
+
+
+def parse_steam_deck_compatibilities(payload, requested_app_ids):
+    """Return {AppID: category} for explicit, valid Store Browse results.
+
+    Omitted items or missing platform fields are NOT reported as Unknown.
+    Unknown is only returned when Steam explicitly supplies category 0.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("response"), dict):
+        raise SteamResponseError("Steam returned an invalid Store Browse response.")
+
+    store_items = payload["response"].get("store_items")
+    if not isinstance(store_items, list):
+        raise SteamResponseError("Steam did not provide a Store Browse items list.")
+
+    requested = set(requested_app_ids)
+    categories = {}
+    for item in store_items:
+        if not isinstance(item, dict):
+            raise SteamResponseError("Steam returned a malformed Store Browse item.")
+
+        # Skip unavailable Store items and non-application entries.
+        if item.get("success") in (0, False) or item.get("item_type") not in (None, 0):
+            continue
+
+        app_id = item.get("appid")
+        if type(app_id) is not int or app_id <= 0:
+            app_id = item.get("id")
+
+        if type(app_id) is not int or app_id <= 0:
+            continue
+
+        if app_id not in requested:
+            raise SteamResponseError(f"Steam returned an unrequested AppID {app_id}.")
+
+        if app_id in categories:
+            raise SteamResponseError(f"Steam returned duplicate AppID {app_id}.")
+
+        platforms = item.get("platforms")
+        if platforms is None:
+            continue  # No rating supplied; do not invent Unknown.
+        if not isinstance(platforms, dict):
+            raise SteamResponseError(f"Invalid platforms data for AppID {app_id}.")
+        category = platforms.get("steam_deck_compat_category")
+        if category is None:
+            continue
+        if type(category) is not int or category not in STEAM_DECK_COMPAT_CATEGORIES:
+            raise SteamResponseError(
+                f"Invalid Steam Deck compatibility rating for AppID {app_id}: {category!r}"
+            )
+        categories[app_id] = category
+
+    return categories
+
+
+def get_steam_deck_compatibilities(app_ids, session=None):
+    """Fetch up to 50 Deck ratings from Steam Store Browse (no API key).
+
+    This endpoint is not part of Valve's fully documented public Web API.
+    Call from a paced background worker, not the Qt GUI thread.
+    """
+    app_ids = list(app_ids)
+    if not app_ids:
+        return {}
+    if len(app_ids) > STEAM_DECK_BATCH_SIZE:
+        raise ValueError(f"Steam Deck lookup accepts at most {STEAM_DECK_BATCH_SIZE} AppIDs.")
+    if any(type(app_id) is not int or app_id <= 0 for app_id in app_ids):
+        raise ValueError("Steam Deck lookup requires positive integer AppIDs.")
+    if len(set(app_ids)) != len(app_ids):
+        raise ValueError("Steam Deck lookup received duplicate AppIDs.")
+
+    request = {
+        "ids": [{"appid": app_id} for app_id in app_ids],
+        "context": {"language": "english", "country_code": "US", "steam_realm": 1},
+        "data_request": {"include_platforms": True},
+    }
+    requester = session if session is not None else requests
+    try:
+        response = requester.get(
+            STEAM_STORE_BROWSE_ITEMS_URL,
+            params={"input_json": json.dumps(request, separators=(",", ":"))},
+            timeout=STEAM_DECK_REQUEST_TIMEOUT,
+        )
+    except (requests.Timeout, requests.ConnectionError) as error:
+        raise SteamUnavailableError("Could not reach Steam Store Browse.") from error
+    except requests.RequestException as error:
+        raise SteamApiError("Steam Deck compatibility request failed.") from error
+
+    if response.status_code == 429:
+        raise SteamRateLimitError("Steam Store Browse rate limit reached.")
+    if response.status_code in (403, 503) or 500 <= response.status_code < 600:
+        raise SteamUnavailableError(f"Steam Store Browse returned HTTP {response.status_code}.")
+    try:
+        response.raise_for_status()
+        payload = response.json()
+    except requests.RequestException as error:
+        raise SteamApiError("Steam Store Browse request was rejected.") from error
+    except ValueError as error:
+        raise SteamResponseError("Steam Store Browse returned invalid JSON.") from error
+
+    return parse_steam_deck_compatibilities(payload, app_ids)
 
 
 def _require_steam_nonnegative_int(value, field, app_id):

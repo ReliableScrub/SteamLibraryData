@@ -10,7 +10,10 @@ from functools import partial
 from PySide6.QtCore import QThread
 
 from game_updates import update_hltb, update_metadata
-from workers import AchievementUpdateWorker, BatchUpdateWorker, SteamFeatureUpdateWorker
+from workers import (
+    AchievementUpdateWorker, BatchUpdateWorker, SteamFeatureUpdateWorker,
+    SteamDeckCompatibilityWorker,
+)
 
 METADATA_UI_REFRESH_INTERVAL = 10
 
@@ -176,6 +179,8 @@ class BatchExecutionMixin:
 
         if source == "steam_features":
             self._batch_worker = SteamFeatureUpdateWorker(games)
+        elif source == "steam_deck":
+            self._batch_worker = SteamDeckCompatibilityWorker(games)
         elif source == "achievements":
             self._batch_worker = AchievementUpdateWorker(
                 games,
@@ -232,7 +237,7 @@ class BatchExecutionMixin:
             )
             self.progress_changed.emit("all", completed, total, True)
 
-        if self._batch_source in {"metadata", "steam_features"}:
+        if self._batch_source in {"metadata", "steam_features", "steam_deck"}:
             self.data_changed.emit()
 
     def _batch_finished(self):
@@ -316,7 +321,9 @@ class BatchExecutionMixin:
             and not game.steam_features_unavailable
         ]
 
-        if not hltb_games and not metadata_games and not achievement_games and not feature_games:
+        deck_games = self.missing_steam_deck_games()
+
+        if not hltb_games and not metadata_games and not achievement_games and not feature_games and not deck_games:
             self.progress_changed.emit("all", 0, 0, False)
             self.status_changed.emit("all", "Missing Data: Complete")
             self.busy_changed.emit(False)
@@ -326,7 +333,8 @@ class BatchExecutionMixin:
             return "steam_id_required"
 
         self._combined_total = (
-            len(hltb_games) + len(metadata_games) + len(achievement_games) + len(feature_games)
+            len(hltb_games) + len(metadata_games) + len(achievement_games)
+            + len(feature_games) + len(deck_games)
         )
         self._combined_progress = {}
         self._combined_games = {}
@@ -340,6 +348,8 @@ class BatchExecutionMixin:
             self._combined_progress["achievements"] = 0
         if feature_games:
             self._combined_progress["steam_features"] = 0
+        if deck_games:
+            self._combined_progress["steam_deck"] = 0
 
         self.status_changed.emit("all", "Missing Data: Updating...")
         self.progress_changed.emit(
@@ -382,6 +392,14 @@ class BatchExecutionMixin:
                 action_text="Checking Steam features for",
             )
 
+        if deck_games:
+            self._start_combined_source(
+                source="steam_deck",
+                games=deck_games,
+                updater=None,
+                action_text="Checking Steam Deck compatibility for",
+            )
+
         self.busy_changed.emit(True)
         return "started"
 
@@ -402,6 +420,8 @@ class BatchExecutionMixin:
 
         if source == "steam_features":
             worker = SteamFeatureUpdateWorker(games)
+        elif source == "steam_deck":
+            worker = SteamDeckCompatibilityWorker(games)
         elif source == "achievements":
             worker = AchievementUpdateWorker(
                 games,
@@ -479,7 +499,7 @@ class BatchExecutionMixin:
             True,
         )
 
-        if source in {"metadata", "steam_features"} and (
+        if source in {"metadata", "steam_features", "steam_deck"} and (
             completed == 1
             or completed % METADATA_UI_REFRESH_INTERVAL == 0
             or completed == total
@@ -504,7 +524,7 @@ class BatchExecutionMixin:
         processed = sum(self._combined_progress.values())
         failure_count = len(self._failures)
 
-        for source in ("hltb", "metadata", "achievements", "steam_features"):
+        for source in ("hltb", "metadata", "achievements", "steam_features", "steam_deck"):
             self.progress_changed.emit(source, 0, 0, False)
 
         self.progress_changed.emit("all", 0, 0, False)
@@ -532,6 +552,7 @@ class BatchExecutionMixin:
             for game in self.games
             if not game.achievements_checked and classifier.is_backlog_eligible(game)
         )
+        remaining += len(self.missing_steam_deck_games())
 
         if self._combined_context == "retry":
             if was_cancelled:
@@ -578,7 +599,7 @@ class BatchExecutionMixin:
             return "busy"
 
         games_by_id = {game.app_id: game for game in self.games}
-        grouped = {"hltb": [], "metadata": [], "achievements": [], "steam_features": []}
+        grouped = {"hltb": [], "metadata": [], "achievements": [], "steam_features": [], "steam_deck": []}
 
         for failure in self._failures:
             if not isinstance(failure, dict):
@@ -639,6 +660,14 @@ class BatchExecutionMixin:
                 games=grouped["steam_features"],
                 updater=None,
                 action_text="Retrying Steam Features for",
+            )
+
+        if grouped["steam_deck"]:
+            self._start_combined_source(
+                source="steam_deck",
+                games=grouped["steam_deck"],
+                updater=None,
+                action_text="Retrying Steam Deck compatibility for",
             )
 
         if grouped["achievements"]:

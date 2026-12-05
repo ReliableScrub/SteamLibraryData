@@ -30,6 +30,7 @@ class UpdateSelectionMixin:
             game.classification_updated_at is None
             or not game.metadata_checked
             or (classifier.is_backlog_eligible(game) and not game.steam_features_checked and not game.steam_features_unavailable)
+            or (classifier.is_backlog_eligible(game) and not game.steam_deck_checked)
             or (
                 classifier.is_backlog_eligible(game)
                 and (not game.hltb_checked or not game.achievements_checked)
@@ -100,6 +101,13 @@ class UpdateSelectionMixin:
 
     def missing_steam_feature_count(self):
         return len(self.missing_steam_feature_games())
+
+    def missing_steam_deck_games(self):
+        classifier = self._classifier()
+        return [
+            game for game in self.games
+            if not game.steam_deck_checked and classifier.is_backlog_eligible(game)
+        ]
 
     def metadata_refreshable_games(self):
         return [game for game in self.games if game.metadata_checked]

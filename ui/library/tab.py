@@ -17,6 +17,7 @@ from storage.database import (
 )
 from storage.settings import get_library_view_settings, set_library_view_settings
 from ui.library_filtering import filter_library_games
+from ui.deck_compatibility import matches_steam_deck_filter
 from ui.library.constants import (
     DEFAULT_LIBRARY_COLUMN_WIDTHS,
     DEFAULT_LIBRARY_DISPLAY_SIZE,
@@ -169,6 +170,7 @@ class LibraryTab(QWidget):
             for row, game in enumerate(self.filtered_games):
                 if game.app_id == selected_app_id:
                     self.table.selectRow(row)
+                    self.details.set_deck_compatibility(game)
                     return
 
             self.clear_game_details()
@@ -713,6 +715,11 @@ class LibraryTab(QWidget):
             ratings=ratings,
             now=time.time(),
         )
+
+        # Deck compatibility is an independent filter applied to Library results.
+        deck_mode = self.filters.steam_deck_filter.currentText()
+        if deck_mode != "Any":
+            filtered = [game for game in filtered if matches_steam_deck_filter(game, deck_mode)]
 
         reception_mode = self.filters.reception_mode()
 

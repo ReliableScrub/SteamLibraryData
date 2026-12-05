@@ -11,6 +11,7 @@ from api.steam_api import STEAM_FEATURE_CATEGORIES
 from ui.library.constants import STEAM_FEATURE_GROUPS
 from ui.genre_tag_filter import GenreTagFilterWidget
 from ui.library_filtering import matches_hltb_range, matches_install_state
+from ui.deck_compatibility import STEAM_DECK_FILTER_OPTIONS, matches_steam_deck_filter
 
 
 class RecommendationsFilterPanel(QFrame):
@@ -25,6 +26,10 @@ class RecommendationsFilterPanel(QFrame):
         self.install_filter.setToolTip(
             "Narrow recommendations using this computer's current Steam installations."
         )
+
+        self.steam_deck_filter = QComboBox()
+        self.steam_deck_filter.addItems(STEAM_DECK_FILTER_OPTIONS)
+        self.steam_deck_filter.setToolTip("Filter recommendations by saved Steam Deck compatibility rating.")
 
         self.genre_tag_filter = GenreTagFilterWidget(self)
 
@@ -134,6 +139,9 @@ class RecommendationsFilterPanel(QFrame):
         layout.addWidget(self.genre_tag_filter)
 
         features_row = QHBoxLayout()
+        features_row.addWidget(QLabel("Steam Deck:"))
+        features_row.addWidget(self.steam_deck_filter)
+        features_row.addSpacing(12)
         features_row.addWidget(self.steam_features_toggle_button)
         features_row.addWidget(self.clear_steam_features_button)
         features_row.addStretch()
@@ -142,6 +150,7 @@ class RecommendationsFilterPanel(QFrame):
         layout.addWidget(self.steam_features_panel)
 
         self.install_filter.currentTextChanged.connect(self._changed)
+        self.steam_deck_filter.currentTextChanged.connect(self._changed)
         self.hltb_metric_filter.currentTextChanged.connect(self._changed)
         self.hltb_min_filter.valueChanged.connect(self._min_changed)
         self.hltb_max_filter.valueChanged.connect(self._max_changed)
@@ -153,6 +162,14 @@ class RecommendationsFilterPanel(QFrame):
         self.clear_steam_features_button.clicked.connect(
             lambda *_: self._clear_steam_features()
         )
+        for button in (
+            self.genre_tag_filter.filter_button,
+            self.steam_features_toggle_button,
+        ):
+            button.toggled.connect(
+                lambda expanded, b=button:
+                    self._highlight_expanded_button(b, expanded)
+            )
 
     @staticmethod
     def _hours_spin(placeholder):
@@ -164,6 +181,15 @@ class RecommendationsFilterPanel(QFrame):
         spin.setSpecialValueText(placeholder)
         spin.setSuffix(" h")
         return spin
+
+    @staticmethod
+    def _highlight_expanded_button(button, expanded):
+        """Highlight a filter button only while its panel is open."""
+        button.setProperty("filterChip", bool(expanded))
+        style = button.style()
+        style.unpolish(button)
+        style.polish(button)
+        button.update()
 
 
     def _changed(self, *_):
@@ -240,6 +266,8 @@ class RecommendationsFilterPanel(QFrame):
             return False
         if not matches_install_state(game, self.install_filter.currentText()):
             return False
+        if not matches_steam_deck_filter(game, self.steam_deck_filter.currentText()):
+            return False
         if self.genre_tag_filter.has_active_filters():
             if not self.genre_tag_filter.matches_game(game):
                 return False
@@ -262,6 +290,7 @@ class RecommendationsFilterPanel(QFrame):
     def has_active_filters(self):
         return (
             self.install_filter.currentText() != "Any Install State"
+            or self.steam_deck_filter.currentText() != "Any"
             or self.genre_tag_filter.has_active_filters()
             or bool(self._selected_steam_features)
             or self.hltb_min_filter.value() > 0
@@ -270,12 +299,13 @@ class RecommendationsFilterPanel(QFrame):
 
     def clear_filters(self, *_):
         controls = (
-            self.install_filter, self.hltb_metric_filter,
+            self.install_filter, self.steam_deck_filter, self.hltb_metric_filter,
             self.hltb_min_filter, self.hltb_max_filter, self.genre_tag_filter,
         )
         previous = [(control, control.blockSignals(True)) for control in controls]
         try:
             self.install_filter.setCurrentText("Any Install State")
+            self.steam_deck_filter.setCurrentText("Any")
             self.hltb_metric_filter.setCurrentText("Main Story")
             self.hltb_min_filter.setValue(0)
             self.hltb_max_filter.setValue(0)
