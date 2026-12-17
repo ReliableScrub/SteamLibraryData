@@ -89,6 +89,7 @@ class Game:
 
     hltb_checked: bool = False
     hltb_updated_at: int | None = None
+    hltb_match_locked: bool = False
 
     achievement_total: int | None = None
     achievements_unlocked: int | None = None

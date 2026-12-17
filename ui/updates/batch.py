@@ -51,6 +51,7 @@ class BatchExecutionMixin:
             "hltb_match_status",
             "hltb_checked",
             "hltb_updated_at",
+            "hltb_match_locked",
         ):
             setattr(target_game, attribute, getattr(source_game, attribute, None))
 
@@ -114,6 +115,8 @@ class BatchExecutionMixin:
             # The batch worker may still request cancellation between games; we
             # intentionally do not pass that callback into update_hltb(), because
             # hltb_api treats a callback as a cache-aware bulk lookup.
+            if any(game.hltb_match_locked for game in eligible_games):
+                return "protected"
             requested_eligible_games = []
 
             for controller_game in eligible_games:
@@ -305,7 +308,9 @@ class BatchExecutionMixin:
         hltb_games = [
             game
             for game in self.games
-            if not game.hltb_checked and classifier.is_backlog_eligible(game)
+            if not game.hltb_checked
+            and not game.hltb_match_locked
+            and classifier.is_backlog_eligible(game)
         ]
         metadata_games = [game for game in self.games if not game.metadata_checked]
         achievement_games = [
@@ -538,7 +543,9 @@ class BatchExecutionMixin:
         remaining += sum(
             1
             for game in self.games
-            if not game.hltb_checked and classifier.is_backlog_eligible(game)
+            if not game.hltb_checked
+            and not game.hltb_match_locked
+            and classifier.is_backlog_eligible(game)
         )
         remaining += sum(1 for game in self.games if not game.metadata_checked)
         remaining += sum(
@@ -550,7 +557,8 @@ class BatchExecutionMixin:
         remaining += sum(
             1
             for game in self.games
-            if not game.achievements_checked and classifier.is_backlog_eligible(game)
+            if not game.achievements_checked
+            and classifier.is_backlog_eligible(game)
         )
         remaining += len(self.missing_steam_deck_games())
 
@@ -612,7 +620,14 @@ class BatchExecutionMixin:
 
             game = games_by_id.get(app_id)
 
-            if game is not None and game not in grouped[source]:
+            if (
+                game is not None
+                and game not in grouped[source]
+                and not (
+                    source == "hltb"
+                    and game.hltb_match_locked
+                )
+            ):
                 grouped[source].append(game)
 
         if not any(grouped.values()):

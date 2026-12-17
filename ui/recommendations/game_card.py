@@ -123,6 +123,7 @@ class RecommendationGameCard(QWidget):
             right.addWidget(self.context_label)
         self.about_heading = SectionHeading("ABOUT")
         self.description = QLabel("")
+        self.description.setTextFormat(Qt.TextFormat.PlainText)
         self.description.setWordWrap(True)
         self.description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.glance_heading = SectionHeading("AT A GLANCE")

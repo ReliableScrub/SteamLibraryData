@@ -3,7 +3,6 @@ import time
 from typing import ClassVar
 
 import requests
-from fake_useragent import UserAgent
 from howlongtobeatpy import HowLongToBeat, SearchModifiers
 from howlongtobeatpy.HTMLRequests import HTMLRequests
 
@@ -20,13 +19,8 @@ def _raise_if_cancelled(cancel_requested):
         raise HLTBClientCancelled()
 
 
-FALLBACK_USER_AGENT = (
-    "Mozilla/5.0 "
-    "(Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 "
-    "(KHTML, like Gecko) "
-    "Chrome/136.0.0.0 Safari/537.36"
-)
+class HLTBClientUnavailable(RuntimeError):
+    """The HLTB service or its search authentication is unavailable."""
 
 
 class HLTBClient:
@@ -38,7 +32,7 @@ class HLTBClient:
     }
 
     def __init__(self):
-        self._session = requests.Session()
+        self._session = HTMLRequests._get_session()
         self._parser = HowLongToBeat(0.0)
 
         self._user_agent = None
@@ -75,7 +69,9 @@ class HLTBClient:
     def reset(self):
         with self._request_lock:
             self._session.close()
-            self._session = requests.Session()
+            HTMLRequests.CACHED_REQUEST_SESSION = None
+            HTMLRequests._clear_cached_search_info()
+            self._session = HTMLRequests._get_session()
 
             self._user_agent = None
             self._search_url = None
@@ -101,15 +97,10 @@ class HLTBClient:
             self._stats[key] += seconds
 
     def _get_user_agent(self):
-        if self._user_agent is not None:
-            return self._user_agent
-
-        try:
-            self._user_agent = UserAgent().random.strip()
-
-        except Exception:  # noqa: BLE001 - external user-agent provider boundary
-            self._user_agent = FALLBACK_USER_AGENT
-
+        # 1.0.25 uses one identifiable user agent for its session and auth requests.
+        # Randomized agents no longer match the upstream transport's behavior.
+        if self._user_agent is None:
+            self._user_agent = HTMLRequests.USER_AGENT
         return self._user_agent
 
     def _refresh_auth(self, cancel_requested=None):
@@ -137,17 +128,34 @@ class HLTBClient:
         except HLTBClientCancelled:
             raise
 
-        except requests.RequestException:
+        except (requests.RequestException, ValueError, TypeError) as error:
             self._increment_stat("request_failures")
             self._auth_struct = None
             self._auth_initialized = False
-            return False
+            if "JSONDecodeError" in type(error).__name__:
+                reason = (
+                    "HLTB returned a non-JSON authentication response "
+                    "(possibly a browser challenge)."
+                )
+            else:
+                reason = f"HLTB authentication request failed: {type(error).__name__}: {error}"
+            print(reason)
+            raise HLTBClientUnavailable(reason) from error
 
         finally:
             refresh_seconds = time.perf_counter() - refresh_start
             self._add_seconds(
                 "auth_refresh_seconds",
                 refresh_seconds,
+            )
+
+        if auth_struct is None or not getattr(auth_struct, "auth_token", None):
+            self._increment_stat("request_failures")
+            self._auth_struct = None
+            self._auth_initialized = False
+            raise HLTBClientUnavailable(
+                "HLTB did not supply an authentication token. "
+                "The website may be temporarily unavailable or challenging automated access."
             )
 
         if search_path is not None:
@@ -169,12 +177,12 @@ class HLTBClient:
         _raise_if_cancelled(cancel_requested)
         user_agent = self._get_user_agent()
 
-        headers = HTMLRequests.get_search_request_headers(
+        headers = HTMLRequests._get_search_request_headers(
             self._auth_struct,
             user_agent,
         )
 
-        payload = HTMLRequests.get_search_request_data(
+        payload = HTMLRequests._get_search_request_data(
             game_name,
             search_modifiers,
             page,
@@ -216,11 +224,24 @@ class HLTBClient:
         response_text,
         similarity_case_sensitive,
     ):
-        return self._parser._HowLongToBeat__parse_web_result(
-            game_name,
-            response_text,
-            input_similarity_case_sensitive=(similarity_case_sensitive),
-        )
+        if "<html" in response_text[:1000].lower() or "<title>client challenge" in response_text[:1000].lower():
+            self._increment_stat("request_failures")
+            raise HLTBClientUnavailable(
+                "HLTB search returned an HTML page instead of JSON "
+                "(possibly a browser challenge)."
+            )
+        try:
+            return self._parser._HowLongToBeat__parse_web_result(
+                game_name,
+                response_text,
+                input_similarity_case_sensitive=similarity_case_sensitive,
+            )
+        except (ValueError, TypeError) as error:
+            self._increment_stat("request_failures")
+            raise HLTBClientUnavailable(
+                "HLTB search returned an unreadable response "
+                "(possibly an HTML browser challenge instead of JSON)."
+            ) from error
 
     def search(
         self,

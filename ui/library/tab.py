@@ -10,7 +10,11 @@ from PySide6.QtWidgets import (
 )
 
 from game_classification import GameClassifier
-from game_updates import accept_hltb_candidate
+from game_updates import (
+    accept_hltb_candidate,
+    allow_automatic_hltb_matching,
+    protect_existing_hltb_match,
+)
 from storage.database import (
     clear_game_rating, get_game_rating, load_game_ratings,
     save_manual_status, set_game_rating,
@@ -264,6 +268,13 @@ class LibraryTab(QWidget):
         if not eligible_games:
             return "None of the selected entries are eligible for this refresh."
 
+        if source == "hltb" and any(game.hltb_match_locked for game in eligible_games):
+            return (
+                "One or more selected games have protected HLTB matches. "
+                "Use Set HLTB Match to change them, or allow automatic "
+                "matching first."
+            )
+
         if source == "achievements":
             main_window = self._main_window()
             steam_id = getattr(main_window, "steam_id", None)
@@ -337,6 +348,7 @@ class LibraryTab(QWidget):
             "nothing": "None of the selected entries are eligible for this refresh.",
             "steam_id_required": "A SteamID64 is required to refresh achievements.",
             "unknown_source": "That refresh source is not supported.",
+            "protected": "One or more selected HLTB matches are manually protected.",
         }
 
         QMessageBox.information(
@@ -504,6 +516,27 @@ class LibraryTab(QWidget):
             and not self._manual_hltb_busy
         )
 
+        # One checkable action makes protection state visible on both paths.
+        # It also lets legacy manual matches be protected without rematching.
+        protection_action = menu.addAction(
+            "Protect HLTB Match (ON)"
+            if game.hltb_match_locked else "Protect HLTB Match (OFF)"
+        )
+        protection_action.setCheckable(True)
+        protection_action.setChecked(game.hltb_match_locked)
+        protection_action.setEnabled(
+            (
+                game.hltb_match_locked
+                or (
+                    game.hltb_match_status == "matched"
+                    and game.hltb_game_id is not None)
+            )
+            and not self._external_operation_busy
+            and not self._global_update_busy
+            and not self._selected_refresh_busy
+            and not self._manual_hltb_busy
+        )
+
         menu.addSeparator()
 
         status_menu = menu.addMenu(f"Set Status for Selected ({len(selected_games)})")
@@ -528,7 +561,13 @@ class LibraryTab(QWidget):
         menu.addSeparator()
 
         refresh_menu = menu.addMenu(f"Refresh Selected ({len(selected_games)})")
-        refresh_hltb_action = refresh_menu.addAction("HLTB")
+        any_locked = any(
+            game.hltb_match_locked
+            for game in self._selected_batch_games("hltb", selected_games)
+        )
+        refresh_hltb_action = refresh_menu.addAction(
+            "HLTB (manual match protected)" if any_locked else "HLTB"
+        )
         refresh_metadata_action = refresh_menu.addAction("Genre / Tags")
         refresh_achievements_action = refresh_menu.addAction("Achievements")
 
@@ -572,6 +611,8 @@ class LibraryTab(QWidget):
             self._copy_text(getattr(game, "hltb_web_link", "") or "")
         elif action == set_hltb_match_action:
             self._set_hltb_match_for_game(game)
+        elif action == protection_action:
+            self._set_hltb_protection_for_game(game, protection_action.isChecked())
         elif action in status_actions:
             self._set_manual_status_for_games(
                 selected_games,
@@ -914,6 +955,16 @@ class LibraryTab(QWidget):
 
         if self._manual_hltb_busy:
             return "Finish the manual HLTB lookup first."
+
+        if (
+            source == "hltb"
+            and self.selected_game.hltb_match_locked
+        ):
+            return (
+                "This HLTB match is manually protected. "
+                "Use Set HLTB Match to change it, or right-click "
+                "and select Allow Automatic HLTB Matching."
+            )
 
         if source == "achievements":
             main_window = self._main_window()
@@ -1281,6 +1332,56 @@ class LibraryTab(QWidget):
             self.show_selected_game()
             self.details.set_refresh_status(
                 f"Manual HLTB match set to {candidate['game_name']}.",
+                "positive",
+            )
+
+        self.data_changed.emit()
+
+    def _set_hltb_protection_for_game(self, game, protected):
+        protected = bool(protected)
+        if game.hltb_match_locked == protected:
+            return
+
+        if (
+            self._external_operation_busy
+            or self._global_update_busy
+            or self._selected_refresh_busy
+            or self._manual_hltb_busy
+        ):
+            return
+
+        if not protected:
+            result = QMessageBox.question(
+                self,
+                "Allow Automatic HLTB Matching",
+                (
+                    f"Remove manual-match protection for {game.name}?\n\n"
+                    "The current HLTB match will remain, but future "
+                    "HLTB refreshes may replace it."
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if result != QMessageBox.StandardButton.Yes:
+                return
+
+        try:
+            if protected:
+                protect_existing_hltb_match(game)
+            else:
+                allow_automatic_hltb_matching(game)
+        except Exception as error:
+            QMessageBox.warning(self, "HLTB Match Protection", str(error))
+            return
+
+        self.refresh_data()
+
+        if self.selected_game is not None and self.selected_game.app_id == game.app_id:
+            self.show_selected_game()
+            self.details.set_refresh_status(
+                "HLTB match is protected from automatic refreshes."
+                if protected else "Automatic HLTB matching is enabled.",
                 "positive",
             )
 

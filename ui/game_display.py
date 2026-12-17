@@ -1,5 +1,5 @@
 from recommendations.baseline import PUBLIC_RECEPTION_MIN_REVIEWS
-
+from html import unescape
 
 def status_badge_tone(status):
     tones = {
@@ -68,4 +68,4 @@ def description_text(game):
     if not description:
         return "No Steam description is available."
 
-    return description
+    return unescape(description)

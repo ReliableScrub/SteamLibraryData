@@ -674,7 +674,9 @@ class UpdateController(QObject, UpdateSelectionMixin, BatchExecutionMixin):
         games = [
             game
             for game in self.games
-            if not game.hltb_checked and classifier.is_backlog_eligible(game)
+            if not game.hltb_checked
+                and not game.hltb_match_locked
+                and classifier.is_backlog_eligible(game)
         ]
 
         if not games:

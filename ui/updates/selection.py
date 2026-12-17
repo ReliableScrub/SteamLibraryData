@@ -121,6 +121,7 @@ class UpdateSelectionMixin:
             if game.hltb_checked
             and classifier.is_backlog_eligible(game)
             and game.hltb_match_status != "review"
+            and not game.hltb_match_locked
         ]
 
     def changed_achievement_games(self):

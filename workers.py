@@ -8,7 +8,7 @@ from api.achievements_api import (
     SteamAchievementCancelled,
     get_achievement_totals,
 )
-from api.hltb_api import HLTBError
+from api.hltb_api import HLTBError, HLTBUnavailableError
 from api.steam_api import (
     SteamApiError,
     SteamRateLimitError,
@@ -366,6 +366,23 @@ class BatchUpdateWorker(QObject):
                         )
                     else:
                         self.updater(game)
+
+                except HLTBUnavailableError as error:
+                    if self._cancel_requested.is_set():
+                        break
+
+                    # The lookup service is down: do not fail hundreds of games
+                    # individually. Other combined-update sources can continue.
+                    remaining = total - index + 1
+                    message = (
+                        f"HLTB is unavailable: {_format_worker_error(error)} "
+                        f"Stopped with {remaining} game(s) unprocessed. "
+                        "Their existing data was preserved."
+                    )
+                    self.status_changed.emit(message)
+                    self.item_failed.emit(message)
+                    self.item_failed_detail.emit(None, message)
+                    break
 
                 except Exception as error:  # noqa: BLE001
                     if self._cancel_requested.is_set():

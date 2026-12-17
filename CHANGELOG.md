@@ -2,6 +2,47 @@
 
 All notable changes to SteamLibraryData will be documented in this file.
 
+## [1.1.4] - 2026-12-16
+
+### Added
+- Added manual HowLongToBeat matching using a game URL or numeric HLTB ID, with a match preview and Steam AppID verification warnings.
+- Added a persistent **Protect HLTB Match** toggle for new and existing matches. Protected entries retain their chosen HLTB identity during automatic and bulk updates.
+- Added 30-day snooze and permanent dismissal options for games marked Not Interested in Recommendations.
+
+### Improved
+- Updated the HLTB integration for `howlongtobeatpy` 1.0.25 and improved handling of service outages and rate limits.
+- Made expanded Genres / Tags, Steam Features, and More Filters controls easier to identify visually.
+- Kept recommendation displays in sync when games are dismissed or their manual status changes.
+
+### Fixed
+- Restored HLTB searches affected by upstream authentication and request changes.
+- Restored direct HLTB ID/URL lookup after changes to the site's game-detail pages.
+- Prevented repeated HLTB requests when the service is broadly unavailable.
+- Corrected database migration, saving, and rollback behavior for protected HLTB matches.
+- Corrected remaining-data totals after combined Maintenance updates.
+
+### Note
+- Protected matches do **not** automatically refresh completion times. To update them, use **Set HLTB Match** with the same HLTB ID.
+
+## [1.1.3] - 2026-12-05
+
+### Added
+- Added Steam Deck compatibility collection, showing Verified, Playable, Unsupported, and Unknown ratings in game details.
+- Added Steam Deck compatibility filters to Library and Recommendations, with persistent local storage of collected ratings.
+- Added Deck-specific Maintenance actions: **Check Next 25**, **Check All Remaining**, and **Refresh Oldest 25**.
+- Included unchecked Deck compatibility results in **Update Missing Data**.
+
+### Improved
+- Batched Steam Deck lookups to reduce request overhead, with progress reporting, cancellation, and preservation of completed results.
+- Distinguished Steam's explicit **Unknown** rating from unavailable or unchecked compatibility data.
+- Extended Steam Features coverage and filtering, and simplified redundant Steam Type filter choices.
+- Split the Maintenance update controller into smaller components without changing the update workflows.
+
+### Fixed
+- Handled malformed Steam Store batch items without valid AppIDs.
+- Prevented missing or unavailable Deck ratings from being repeatedly treated as failed updates.
+- Updated compatibility regression tests to cover these cases.
+
 ## [1.1.2] 
 
 ### Added

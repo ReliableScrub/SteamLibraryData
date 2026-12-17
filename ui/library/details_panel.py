@@ -115,6 +115,7 @@ class LibraryDetailsPanel(QScrollArea):
 
         self.about_heading = SectionHeading("ABOUT")
         self.description = QLabel("")
+        self.description.setTextFormat(Qt.TextFormat.PlainText)
         self.description.setWordWrap(True)
         self.description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 

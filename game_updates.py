@@ -55,6 +55,7 @@ def apply_hltb_candidate(game, candidate):
     game.hltb_match_status = "matched"
     game.hltb_checked = True
     game.hltb_updated_at = int(time.time())
+    game.hltb_match_locked = False
 
 
 def apply_hltb(game, result):
@@ -105,6 +106,7 @@ def _hltb_state(game):
         game.hltb_match_status,
         game.hltb_checked,
         game.hltb_updated_at,
+        game.hltb_match_locked,
     )
 
 
@@ -121,10 +123,13 @@ def _restore_hltb_state(game, state):
         game.hltb_match_status,
         game.hltb_checked,
         game.hltb_updated_at,
+        game.hltb_match_locked,
     ) = state
 
 
 def update_hltb(game, cancel_requested=None):
+    if game.hltb_match_locked:
+        return
     result = fetch_hltb(
         game,
         cancel_requested=cancel_requested,
@@ -146,6 +151,7 @@ def accept_hltb_candidate(game, candidate):
 
     try:
         apply_hltb_candidate(game, candidate)
+        game.hltb_match_locked = True
         save_hltb_data(game)
 
     except Exception:
@@ -158,12 +164,43 @@ def set_hltb_no_match(game):
 
     try:
         mark_hltb_no_match(game)
+        game.hltb_match_locked = True
         save_hltb_data(game)
 
     except Exception:
         _restore_hltb_state(game, previous)
         raise
 
+def protect_existing_hltb_match(game):
+    """Protect an existing HLTB match without fetching or changing its game ID."""
+    if game.hltb_match_locked:
+        return
+
+    if game.hltb_match_status != "matched" or game.hltb_game_id is None:
+        raise ValueError("Only a matched HLTB entry can be protected.")
+
+    previous = _hltb_state(game)
+
+    try:
+        game.hltb_match_locked = True
+        save_hltb_data(game)
+    except Exception:
+        _restore_hltb_state(game, previous)
+        raise
+
+
+def allow_automatic_hltb_matching(game):
+    if not game.hltb_match_locked:
+        return
+
+    previous = _hltb_state(game)
+
+    try:
+        game.hltb_match_locked = False
+        save_hltb_data(game)
+    except Exception:
+        _restore_hltb_state(game, previous)
+        raise
 
 def fetch_metadata(game):
     return get_game_metadata(game.app_id)

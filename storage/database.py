@@ -64,6 +64,7 @@ def initialize_database():
                 hltb_match_status TEXT,
                 hltb_checked INTEGER NOT NULL DEFAULT 0,
                 hltb_updated_at INTEGER,
+                hltb_match_locked INTEGER NOT NULL DEFAULT 0,
 
                 achievement_total INTEGER,
                 achievements_unlocked INTEGER,
@@ -248,9 +249,10 @@ def save_game(game):
                 manual_status,
                 metadata_updated_at,
                 hltb_updated_at,
-                steam_short_description
+                steam_short_description,
+                hltb_match_locked
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(app_id) DO UPDATE SET
                 name = excluded.name,
                 playtime_minutes = excluded.playtime_minutes,
@@ -279,7 +281,8 @@ def save_game(game):
                 manual_status = excluded.manual_status,
                 metadata_updated_at = excluded.metadata_updated_at,
                 hltb_updated_at = excluded.hltb_updated_at,
-                steam_short_description = excluded.steam_short_description
+                steam_short_description = excluded.steam_short_description,
+                hltb_match_locked = excluded.hltb_match_locked
         """,
             (
                 game.app_id,
@@ -311,6 +314,7 @@ def save_game(game):
                 game.metadata_updated_at,
                 game.hltb_updated_at,
                 game.steam_short_description,
+                int(game.hltb_match_locked),
             ),
         )
 
@@ -393,7 +397,8 @@ def save_hltb_data(game, candidates=None):
                 hltb_web_link = ?,
                 hltb_match_status = ?,
                 hltb_checked = ?,
-                hltb_updated_at = ?
+                hltb_updated_at = ?,
+                hltb_match_locked = ?
             WHERE app_id = ?
             """,
             (
@@ -408,6 +413,7 @@ def save_hltb_data(game, candidates=None):
                 game.hltb_match_status,
                 int(game.hltb_checked),
                 game.hltb_updated_at,
+                int(game.hltb_match_locked),
                 game.app_id,
             ),
         )
@@ -758,7 +764,8 @@ def load_games():
                 steam_features_unavailable,
                 steam_deck_compat_category,
                 steam_deck_checked,
-                steam_deck_updated_at
+                steam_deck_updated_at,
+                hltb_match_locked
             FROM games
         """).fetchall()
 
@@ -833,6 +840,7 @@ def load_games():
                 steam_deck_compat_category=row[32],
                 steam_deck_checked=bool(row[33]),
                 steam_deck_updated_at=row[34],
+                hltb_match_locked=bool(row[35]),
             )
             games.append(game)
 
@@ -1185,6 +1193,9 @@ def ensure_game_columns(conn):
 
     if "hltb_updated_at" not in columns:
         conn.execute("ALTER TABLE games ADD COLUMN hltb_updated_at INTEGER")
+
+    if "hltb_match_locked" not in columns:
+        conn.execute("ALTER TABLE games ADD COLUMN hltb_match_locked INTEGER NOT NULL DEFAULT 0")
 
     if "steam_short_description" not in columns:
         conn.execute("ALTER TABLE games ADD COLUMN steam_short_description TEXT")

@@ -5,10 +5,10 @@ import threading
 import time
 import unicodedata
 
-from howlongtobeatpy import SearchModifiers
+from howlongtobeatpy import HowLongToBeat, SearchModifiers
 
-from api.hltb_client import HLTB_CLIENT
-from api.hltb_page import fetch_hltb_detail_payload, get_hltb_detail_steam_app_id
+from api.hltb_client import HLTB_CLIENT, HLTBClientUnavailable
+from api.hltb_page import get_hltb_detail_steam_app_id
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1305,11 +1305,14 @@ def search_hltb(
         _check_hltb_cancel(cancel_requested)
         request_start = time.perf_counter()
 
-        results = HLTB_CLIENT.search(
-            query,
-            SearchModifiers.NONE,
-            similarity_case_sensitive=False,
-        )
+        try:
+            results = HLTB_CLIENT.search(
+                query,
+                SearchModifiers.NONE,
+                similarity_case_sensitive=False,
+            )
+        except HLTBClientUnavailable as error:
+            raise HLTBUnavailableError(str(error)) from error
         _check_hltb_cancel(cancel_requested)
 
         request_seconds = time.perf_counter() - request_start
@@ -1987,107 +1990,65 @@ def parse_hltb_game_reference(reference):
     return game_id
 
 
-def _detail_seconds_to_hours(value):
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError):
-        return None
-
-    if seconds <= 0:
-        return None
-
-    return seconds / 3600
-
-
 def get_hltb_candidate_by_reference(reference):
+    """Resolve a manual HLTB ID using the library's supported ID search.
+
+    The old detail-page parser depended on the now-absent __NEXT_DATA__ tag.
+    The public search_from_id() method retrieves the title, searches for it,
+    and filters the results by *exact* HLTB game ID.
+
+    This path is used for an occasional user-initiated lookup, not the bulk
+    discovery loop, so the library's extra page request is acceptable.
+    """
     game_id = parse_hltb_game_reference(reference)
-    detail_payload = fetch_hltb_detail_payload(game_id)
-
-    if detail_payload is None:
-        raise HLTBUnavailableError(f"HowLongToBeat game {game_id} could not be loaded.")
-
-    games = detail_payload.get("game")
-
-    if not isinstance(games, list) or not games or not isinstance(games[0], dict):
-        raise HLTBError(
-            f"HowLongToBeat game {game_id} did not contain a usable game record."
-        )
-
-    game_data = games[0]
-    game_name = game_data.get("game_name")
-
-    if not isinstance(game_name, str) or not game_name.strip():
-        raise HLTBError(f"HowLongToBeat game {game_id} did not contain a usable title.")
-
-    actual_game_id = game_data.get("game_id")
 
     try:
-        actual_game_id = int(actual_game_id)
-    except (TypeError, ValueError):
-        actual_game_id = game_id
+        entry = HowLongToBeat(0.0).search_from_id(game_id)
+    except Exception as error:  # noqa: BLE001 - third-party network/parser boundary
+        raise HLTBUnavailableError(
+            f"Could not retrieve HowLongToBeat game {game_id}: "
+            f"{type(error).__name__}: {error}"
+        ) from error
 
-    if actual_game_id <= 0:
-        actual_game_id = game_id
-
-    steam_app_ids = set()
-
-    for field in ("profile_steam", "profile_steam_alt"):
-        value = game_data.get(field)
-
-        try:
-            value = int(value)
-        except (TypeError, ValueError):
-            continue
-
-        if value > 0:
-            steam_app_ids.add(value)
-
-    release_year = None
-    release_value = game_data.get("release_world")
-
-    if isinstance(release_value, str):
-        match = re.match(r"((?:19|20)\d{2})", release_value.strip())
-
-        if match is not None:
-            release_year = int(match.group(1))
-    else:
-        try:
-            release_year = int(release_value)
-        except (TypeError, ValueError):
-            release_year = None
-
-        if release_year is not None and release_year <= 0:
-            release_year = None
-
-    game_type = game_data.get("game_type")
-
-    if not isinstance(game_type, str):
-        game_type = None
-
-    candidate = {
-        "game_id": actual_game_id,
-        "game_name": game_name.strip(),
-        "game_web_link": f"https://howlongtobeat.com/game/{actual_game_id}",
-        "game_type": game_type,
-        "release_year": release_year,
-        "main_story": _detail_seconds_to_hours(game_data.get("comp_main")),
-        "main_extra": _detail_seconds_to_hours(game_data.get("comp_plus")),
-        "completionist": _detail_seconds_to_hours(game_data.get("comp_100")),
-        "all_styles": _detail_seconds_to_hours(game_data.get("comp_all")),
-        "similarity": 1.0,
-        "search_query": f"Manual HLTB ID {actual_game_id}",
-        "steam_app_ids": sorted(steam_app_ids),
-    }
-
-    for steam_app_id in steam_app_ids:
-        cache_detail_steam_app_id(
-            actual_game_id,
-            steam_app_id,
-            candidate,
+    if entry is None:
+        raise HLTBUnavailableError(
+            f"HowLongToBeat game {game_id} could not be loaded. "
+            "The entry may be unavailable, or HLTB may be temporarily blocking requests."
         )
+
+    # Never silently substitute a similarly named entry for the exact ID
+    # explicitly selected by the user.
+    if entry.game_id != game_id:
+        raise HLTBError(
+            f"HowLongToBeat returned game ID {entry.game_id} "
+            f"instead of the requested ID {game_id}."
+        )
+
+    if not isinstance(entry.game_name, str) or not entry.game_name.strip():
+        raise HLTBError(
+            f"HowLongToBeat game {game_id} did not contain a usable title."
+        )
+
+    candidate = serialize_candidate(entry, f"Manual HLTB ID {game_id}")
+    candidate["game_name"] = entry.game_name.strip()
+    candidate["game_web_link"] = f"https://howlongtobeat.com/game/{game_id}"
+    candidate["similarity"] = 1.0  # Verified by ID, not by title similarity.
+
+    # Unlike release_world in some search results, the old detail-page data
+    # could contain a YYYY-MM-DD date. Preserve the displayed year in either case.
+    if candidate["release_year"] is None:
+        release_value = (entry.json_content or {}).get("release_world")
+        if isinstance(release_value, str):
+            year_match = re.match(r"^((?:19|20)\d{2})(?:\D|$)", release_value.strip())
+            if year_match:
+                candidate["release_year"] = int(year_match.group(1))
+
+    # Keep existing Steam AppID warnings in the UI. Missing Steam IDs must
+    # remain missing, not be treated as an implicit successful verification.
+    for steam_app_id in candidate["steam_app_ids"]:
+        cache_detail_steam_app_id(game_id, steam_app_id, candidate)
 
     return candidate
-
 
 def get_hltb_data(
     game_name,
