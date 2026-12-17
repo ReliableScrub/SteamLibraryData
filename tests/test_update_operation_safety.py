@@ -67,7 +67,7 @@ def test_maintenance_nonupdate_busy_disables_refresh_but_not_cancel(qapp):
         qapp.processEvents()
 
 
-def test_library_blocks_selected_refreshes_while_external_work_runs(qapp):
+def test_library_blocks_selected_refreshes_while_external_work_runs(qapp, temporary_database):
     tab = LibraryTab([])
     try:
         tab.set_external_operation_busy(True)

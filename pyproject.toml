@@ -2,4 +2,4 @@
 title = "SteamLibraryData"
 input_file = "main.py"
 exec_directory = "dist"
-mode = "standalone"
+mode = "onefile"

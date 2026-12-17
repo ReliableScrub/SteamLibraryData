@@ -671,7 +671,7 @@ def test_maintenance_tab_has_steam_feature_buttons(maintenance_tab):
 # ========================================================================
 
 @pytest.fixture
-def recommendations_tab(qapp, monkeypatch):
+def recommendations_tab(qapp, monkeypatch, temporary_database):
     monkeypatch.setattr(
         recommendations_module,
         "load_recommendation_state",
