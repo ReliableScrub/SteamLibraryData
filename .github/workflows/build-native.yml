@@ -32,7 +32,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pytest
+          python -m pip install pytest zstandard
 
       - name: Compile Python
         run: python -m compileall .
@@ -45,6 +45,7 @@ jobs:
       - name: Build Linux application
         run: |
           rm -f pysidedeploy.spec
+          mkdir -p dist
 
           pyside6-deploy main.py \
             --name SteamLibraryData \
@@ -116,7 +117,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pytest
+          python -m pip install pytest zstandard
 
       - name: Compile Python
         run: python -m compileall .
@@ -129,6 +130,7 @@ jobs:
       - name: Build macOS application
         run: |
           rm -f pysidedeploy.spec
+          mkdir -p dist
 
           pyside6-deploy main.py \
             --name SteamLibraryData \
